@@ -27,14 +27,17 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CAPTION_PRESETS,
+  CUT_MODE_PRESETS,
   PLAN_ENTITLEMENTS,
   computeOutputDuration,
   formatBytes,
   formatTime,
+  getCutModeSettings,
   resolutionAllowed,
 } from "@/lib/presets";
 import {
   AspectRatio,
+  CutMode,
   HighlightClip,
   PlanTier,
   ProjectRecord,
@@ -90,6 +93,7 @@ export function VideoEditor({ projectId }: { projectId: string }) {
   const agentLogRef = useRef<HTMLDivElement>(null);
   const [agentPrompt, setAgentPrompt] = useState("");
   const [agentBusy, setAgentBusy] = useState(false);
+  const [agentWarning, setAgentWarning] = useState("");
   const [toast, setToast] = useState<string>("");
 
   // Transcript inline text editing
@@ -339,7 +343,8 @@ export function VideoEditor({ projectId }: { projectId: string }) {
         setFuture([]);
         setProject(data.project);
         setTimeline(data.project.timeline);
-        showToast(data.result.actionSummary);
+        setAgentWarning(data.result.warning ?? "");
+        showToast(data.result.warning ? "Warning: >75% words cut" : data.result.actionSummary);
       } finally {
         setAgentBusy(false);
       }
@@ -674,6 +679,42 @@ export function VideoEditor({ projectId }: { projectId: string }) {
                     </span>
                   </div>
 
+                  <div className="field">
+                    <label>Cut Mode</label>
+                    <div
+                      className="segmented"
+                      style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", width: "100%" }}
+                      role="group"
+                      aria-label="Cut aggressiveness mode"
+                    >
+                      {(["conservative", "balanced", "tight"] as CutMode[]).map((mode) => {
+                        const active = (timeline.autoCut.cutMode ?? "balanced") === mode;
+                        return (
+                          <button
+                            key={mode}
+                            type="button"
+                            id={`cut-mode-${mode}`}
+                            className={active ? "active" : ""}
+                            onClick={() =>
+                              setTimeline({
+                                ...timeline,
+                                autoCut: {
+                                  ...timeline.autoCut,
+                                  ...getCutModeSettings(mode),
+                                },
+                              })
+                            }
+                          >
+                            {CUT_MODE_PRESETS[mode].label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                      {CUT_MODE_PRESETS[timeline.autoCut.cutMode ?? "balanced"].description}
+                    </span>
+                  </div>
+
                   <div className="range-row">
                     <div className="range-label">
                       <span>Silence threshold</span>
@@ -697,28 +738,77 @@ export function VideoEditor({ projectId }: { projectId: string }) {
                     />
                   </div>
 
-                  <div className="range-row">
-                    <div className="range-label">
-                      <span>Word padding</span>
-                      <span>{timeline.autoCut.silencePaddingMs} ms</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={50}
-                      max={220}
-                      step={10}
-                      value={timeline.autoCut.silencePaddingMs}
-                      onChange={(e) =>
-                        setTimeline({
-                          ...timeline,
-                          autoCut: {
-                            ...timeline.autoCut,
-                            silencePaddingMs: Number(e.target.value),
-                          },
-                        })
-                      }
-                    />
+                  <div className="range-label">
+                    <span>Speech safety padding</span>
+                    <span>
+                      -{timeline.autoCut.startPaddingMs ?? 120}ms / +{timeline.autoCut.endPaddingMs ?? 200}ms
+                    </span>
                   </div>
+
+                  <label
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                      cursor: "pointer",
+                      fontSize: 12.5,
+                      color: "var(--text-secondary)",
+                    }}
+                  >
+                    <span style={{ display: "flex", alignItems: "center", gap: 7 }}>
+                      <input
+                        id="toggle-preserve-broll"
+                        type="checkbox"
+                        checked={timeline.autoCut.preserveBRoll ?? true}
+                        onChange={(e) =>
+                          setTimeline({
+                            ...timeline,
+                            autoCut: {
+                              ...timeline.autoCut,
+                              preserveBRoll: e.target.checked,
+                            },
+                          })
+                        }
+                      />
+                      Preserve B-Roll
+                    </span>
+                    <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                      {timeline.bRollRanges?.length
+                        ? `${timeline.bRollRanges.length} detected`
+                        : "Scene guard"}
+                    </span>
+                  </label>
+
+                  {agentWarning && (
+                    <div
+                      id="agent-warning-banner"
+                      role="alert"
+                      style={{
+                        background: "var(--coral-soft)",
+                        border: "1px solid rgba(239, 68, 68, 0.35)",
+                        borderRadius: "var(--radius-sm)",
+                        padding: "8px 10px",
+                        fontSize: 12,
+                        color: "#fca5a5",
+                        display: "flex",
+                        alignItems: "flex-start",
+                        gap: 8,
+                        lineHeight: 1.4,
+                      }}
+                    >
+                      <ShieldAlert size={14} style={{ flexShrink: 0, marginTop: 2 }} />
+                      <span style={{ flex: 1 }}>{agentWarning}</span>
+                      <button
+                        type="button"
+                        aria-label="Dismiss warning"
+                        onClick={() => setAgentWarning("")}
+                        style={{ color: "#fca5a5", flexShrink: 0 }}
+                      >
+                        <X size={13} />
+                      </button>
+                    </div>
+                  )}
 
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
                     <button
@@ -1513,6 +1603,26 @@ export function VideoEditor({ projectId }: { projectId: string }) {
                 </span>
               </div>
 
+              {agentWarning && (
+                <div
+                  role="alert"
+                  style={{
+                    background: "var(--coral-soft)",
+                    border: "1px solid rgba(239, 68, 68, 0.35)",
+                    borderRadius: "var(--radius-sm)",
+                    padding: "8px 12px",
+                    fontSize: 12,
+                    color: "#fca5a5",
+                    display: "flex",
+                    alignItems: "flex-start",
+                    gap: 8,
+                  }}
+                >
+                  <ShieldAlert size={14} style={{ flexShrink: 0, marginTop: 2 }} />
+                  <span>{agentWarning}</span>
+                </div>
+              )}
+
               {exportError && (
                 <div className="badge badge-coral" style={{ padding: "8px 12px", borderRadius: 8 }}>
                   {exportError}
@@ -1552,6 +1662,15 @@ export function VideoEditor({ projectId }: { projectId: string }) {
               <a href={`/api/projects/${project.id}/srt`} className="btn btn-ghost btn-sm">
                 <Subtitles size={13} />
                 SRT
+              </a>
+              <a
+                href={`/api/projects/${project.id}/otio`}
+                id="btn-export-otio"
+                className="btn btn-ghost btn-sm"
+                title="Download OpenTimelineIO (.otio) timeline for DaVinci Resolve / Premiere"
+              >
+                <FileText size={13} />
+                Export .otio
               </a>
               <button
                 type="button"
