@@ -92,6 +92,8 @@ export async function POST(req: NextRequest) {
       presetId,
       targetResolution,
       status: "queued",
+      autoMerge: true,
+      exportMode: "merge",
       exportStatus: "idle",
       exportProgress: 0,
       exportMessage: "",

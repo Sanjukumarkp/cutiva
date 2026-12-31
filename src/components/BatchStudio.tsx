@@ -3,12 +3,16 @@
 import Link from "next/link";
 import {
   Archive,
+  ArrowDown,
   ArrowRight,
+  ArrowUp,
   CheckCircle2,
   Download,
+  Film,
   Layers,
   Loader2,
   Sparkles,
+  Subtitles,
   Trash2,
   Upload,
 } from "lucide-react";
@@ -43,7 +47,27 @@ export function BatchStudio() {
     ]);
     if (bRes.ok) {
       const bData = await bRes.json();
-      setBatches(bData.batches ?? []);
+      setBatches((prev) => {
+        const incoming: BatchJob[] = bData.batches ?? [];
+        // Preserve any unsaved local clip reordering while not actively exporting
+        return incoming.map((b) => {
+          const existing = prev.find((p) => p.id === b.id);
+          if (
+            existing &&
+            b.status === "completed" &&
+            b.exportStatus !== "exporting" &&
+            existing.items.length === b.items.length &&
+            existing.items.every((ei) => b.items.some((bi) => bi.projectId === ei.projectId))
+          ) {
+            const byId = new Map(b.items.map((bi) => [bi.projectId, bi]));
+            return {
+              ...b,
+              items: existing.items.map((ei) => byId.get(ei.projectId) ?? ei),
+            };
+          }
+          return b;
+        });
+      });
     }
     if (sRes.ok) {
       const sData = await sRes.json();
@@ -55,7 +79,7 @@ export function BatchStudio() {
     void loadState();
   }, []);
 
-  // Auto-poll while any batch is ingesting or bulk-exporting
+  // Auto-poll while any batch is ingesting or merging/exporting
   useEffect(() => {
     const active = batches.some(
       (b) =>
@@ -82,7 +106,7 @@ export function BatchStudio() {
       const merged = [...prev, ...incoming];
       if (merged.length > 10) {
         setError(
-          "Batch queue supports up to 10 videos per batch. Extra files were skipped."
+          "Batch merge supports up to 10 videos per batch. Extra files were skipped."
         );
         return merged.slice(0, 10);
       }
@@ -91,10 +115,35 @@ export function BatchStudio() {
     });
   };
 
+  const moveQueuedFile = (index: number, delta: -1 | 1) => {
+    setFiles((prev) => {
+      const nextIndex = index + delta;
+      if (nextIndex < 0 || nextIndex >= prev.length) return prev;
+      const copy = [...prev];
+      const [moved] = copy.splice(index, 1);
+      copy.splice(nextIndex, 0, moved);
+      return copy;
+    });
+  };
+
+  const moveBatchItem = (batchId: string, index: number, delta: -1 | 1) => {
+    setBatches((prev) =>
+      prev.map((b) => {
+        if (b.id !== batchId) return b;
+        const nextIndex = index + delta;
+        if (nextIndex < 0 || nextIndex >= b.items.length) return b;
+        const items = [...b.items];
+        const [moved] = items.splice(index, 1);
+        items.splice(nextIndex, 0, moved);
+        return { ...b, items };
+      })
+    );
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (files.length === 0) {
-      setError("Add between 1 and 10 video clips to start a batch.");
+      setError("Add between 1 and 10 video clips to combine into one video.");
       return;
     }
     if (files.length > maxAllowed) {
@@ -145,20 +194,25 @@ export function BatchStudio() {
     }
   };
 
-  const triggerBulkExport = async (batch: BatchJob) => {
+  const triggerBatchExport = async (batch: BatchJob, mode: "merge" | "zip") => {
     const resChoice = exportResByBatch[batch.id] ?? batch.targetResolution;
     setExportingError((prev) => ({ ...prev, [batch.id]: "" }));
     try {
       const res = await fetch(`/api/batches/${batch.id}/export`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ resolution: resChoice, burnCaptions: true }),
+        body: JSON.stringify({
+          resolution: resChoice,
+          burnCaptions: true,
+          mode,
+          projectOrder: batch.items.map((i) => i.projectId),
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
         setExportingError((prev) => ({
           ...prev,
-          [batch.id]: data.error ?? "Failed to start batch export.",
+          [batch.id]: data.error ?? "Failed to start export.",
         }));
         return;
       }
@@ -167,9 +221,13 @@ export function BatchStudio() {
           b.id === batch.id
             ? {
                 ...b,
+                exportMode: mode,
                 exportStatus: "exporting",
                 exportProgress: 5,
-                exportMessage: `Starting ${resChoice.toUpperCase()} export...`,
+                exportMessage:
+                  mode === "merge"
+                    ? `Combining clips into 1 ${resChoice.toUpperCase()} video...`
+                    : `Starting ${resChoice.toUpperCase()} ZIP export...`,
               }
             : b
         )
@@ -188,9 +246,9 @@ export function BatchStudio() {
         <div>
           <h1 className="hub-title">Batch Editing Studio</h1>
           <p className="hub-subtitle">
-            Upload up to 10 raw UGC clips at once. Every clip runs through
-            FFmpeg normalization, dead-space removal, auto-cut, highlight
-            scoring, and bulk MP4 + SRT ZIP export.
+            Upload up to 10 raw clips in order—Cutiva trims dead air, applies
+            your Brand Preset and captions to each clip, and automatically
+            merges all of them into <strong>one single final video</strong>.
           </p>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
@@ -206,14 +264,16 @@ export function BatchStudio() {
           </button>
           <span className="badge badge-amber">
             <Layers size={12} />
-            Plan limit: {maxAllowed} videos / batch
+            Plan limit: {maxAllowed} videos / merge
           </span>
         </div>
       </div>
 
       <div className="two-col">
         <form className="panel-card" onSubmit={handleSubmit}>
-          <h2 style={{ fontSize: 15, fontWeight: 600 }}>Create New Batch</h2>
+          <h2 style={{ fontSize: 15, fontWeight: 600 }}>
+            Upload &amp; Combine Clips
+          </h2>
 
           <div
             className={`dropzone${dragging ? " dragging" : ""}`}
@@ -234,7 +294,7 @@ export function BatchStudio() {
               Drop up to 10 videos ({files.length}/10 selected)
             </div>
             <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 4 }}>
-              MP4, MOV, or WebM · Processed 2 concurrently for fast turnaround
+              All clips are trimmed &amp; merged in order into 1 single MP4
             </div>
             <input
               ref={inputRef}
@@ -250,42 +310,71 @@ export function BatchStudio() {
             <div className="table-list">
               {files.map((f, idx) => (
                 <div key={`${f.name}-${idx}`} className="list-row">
-                  <div style={{ minWidth: 0 }}>
-                    <div
-                      style={{
-                        fontWeight: 500,
-                        fontSize: 13,
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                      }}
+                  <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                    <span
+                      className="badge badge-neutral"
+                      style={{ fontFamily: "var(--font-mono)", flexShrink: 0 }}
                     >
-                      {f.name}
-                    </div>
-                    <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
-                      {(f.size / (1024 * 1024)).toFixed(1)} MB
+                      {idx + 1}
+                    </span>
+                    <div style={{ minWidth: 0 }}>
+                      <div
+                        style={{
+                          fontWeight: 500,
+                          fontSize: 13,
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {f.name}
+                      </div>
+                      <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                        {(f.size / (1024 * 1024)).toFixed(1)} MB
+                      </div>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-icon btn-sm"
-                    onClick={() => setFiles((prev) => prev.filter((_, i) => i !== idx))}
-                  >
-                    <Trash2 size={14} />
-                  </button>
+                  <div style={{ display: "flex", alignItems: "center", gap: 2, flexShrink: 0 }}>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-icon btn-sm"
+                      aria-label={`Move ${f.name} up`}
+                      disabled={idx === 0}
+                      onClick={() => moveQueuedFile(idx, -1)}
+                    >
+                      <ArrowUp size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-icon btn-sm"
+                      aria-label={`Move ${f.name} down`}
+                      disabled={idx === files.length - 1}
+                      onClick={() => moveQueuedFile(idx, 1)}
+                    >
+                      <ArrowDown size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-icon btn-sm"
+                      aria-label={`Remove ${f.name}`}
+                      onClick={() => setFiles((prev) => prev.filter((_, i) => i !== idx))}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
           )}
 
           <div className="field">
-            <label htmlFor="batch-name">Batch Label</label>
+            <label htmlFor="batch-name">Final Video Title</label>
             <input
               id="batch-name"
               className="input"
               value={batchName}
               onChange={(e) => setBatchName(e.target.value)}
-              placeholder="e.g., January Skincare Affiliate Hooks"
+              placeholder="e.g., Full UGC Product Compilation"
             />
           </div>
 
@@ -331,17 +420,18 @@ export function BatchStudio() {
           <button
             type="submit"
             className="btn btn-primary btn-lg"
+            id="btn-submit-batch"
             disabled={submitting || files.length === 0}
           >
             {submitting ? (
               <>
                 <Loader2 size={15} />
-                Queueing Batch…
+                Uploading &amp; Merging…
               </>
             ) : (
               <>
-                <Layers size={15} />
-                Start Batch Processing ({files.length})
+                <Film size={15} />
+                Upload &amp; Merge into 1 Video ({files.length})
               </>
             )}
           </button>
@@ -349,15 +439,15 @@ export function BatchStudio() {
 
         <section className="panel-card">
           <h2 style={{ fontSize: 15, fontWeight: 600 }}>
-            Batch History &amp; Bulk Export
+            Merged Videos &amp; Batch History
           </h2>
 
           {batches.length === 0 ? (
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               <p style={{ fontSize: 13, color: "var(--text-muted)" }}>
                 No batches yet. Drop multiple talking-head videos on the left—or
-                load the 3 sample demo clips to test bulk MP4 + SRT ZIP export
-                right away.
+                load the 3 sample demo clips to test merging them into 1 single
+                final MP4 right away.
               </p>
               <button
                 type="button"
@@ -371,7 +461,7 @@ export function BatchStudio() {
               </button>
             </div>
           ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
               {batches.map((b) => {
                 const readyCount = b.items.filter((i) => i.status === "ready").length;
                 const selectedExportRes = exportResByBatch[b.id] ?? b.targetResolution;
@@ -388,7 +478,7 @@ export function BatchStudio() {
                       padding: 14,
                       display: "flex",
                       flexDirection: "column",
-                      gap: 10,
+                      gap: 12,
                     }}
                   >
                     <div
@@ -402,20 +492,26 @@ export function BatchStudio() {
                       <div>
                         <div style={{ fontWeight: 600, fontSize: 13.5 }}>{b.name}</div>
                         <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
-                          {b.items.length} clips · {selectedExportRes.toUpperCase()} ·{" "}
+                          {b.items.length} clips → 1 video · {selectedExportRes.toUpperCase()} ·{" "}
                           {BRAND_PRESETS.find((p) => p.id === b.presetId)?.name ?? b.presetId}
                         </div>
                       </div>
                       <span
                         className={`badge ${
-                          b.status === "completed"
+                          b.mergedUrl
                             ? "badge-emerald"
-                            : b.status === "partial_error"
-                              ? "badge-coral"
-                              : "badge-amber"
+                            : b.status === "completed"
+                              ? "badge-emerald"
+                              : b.status === "partial_error"
+                                ? "badge-coral"
+                                : "badge-amber"
                         }`}
                       >
-                        {b.status === "completed" ? (
+                        {b.mergedUrl ? (
+                          <>
+                            <CheckCircle2 size={12} /> Merged
+                          </>
+                        ) : b.status === "completed" ? (
                           <>
                             <CheckCircle2 size={12} /> Ready
                           </>
@@ -425,8 +521,76 @@ export function BatchStudio() {
                       </span>
                     </div>
 
+                    {/* Merged Final Single Video Player & Download */}
+                    {b.mergedUrl && (
+                      <div
+                        id={`merged-output-${b.id}`}
+                        style={{
+                          background: "var(--bg-panel)",
+                          border: "1px solid rgba(16, 185, 129, 0.4)",
+                          borderRadius: 10,
+                          padding: 12,
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 10,
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            gap: 8,
+                            flexWrap: "wrap",
+                          }}
+                        >
+                          <span style={{ fontWeight: 600, fontSize: 13, color: "var(--emerald)" }}>
+                            Final Combined Video ({readyCount} clips merged)
+                          </span>
+                          <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                            {b.mergedResolution?.toUpperCase()} ·{" "}
+                            {b.mergedDuration ? formatTime(b.mergedDuration) : "—"} ·{" "}
+                            {b.mergedSizeBytes ? formatBytes(b.mergedSizeBytes) : ""}
+                          </span>
+                        </div>
+                        <video
+                          src={b.mergedUrl}
+                          controls
+                          playsInline
+                          preload="metadata"
+                          style={{
+                            width: "100%",
+                            maxHeight: 280,
+                            borderRadius: 8,
+                            background: "#000",
+                          }}
+                        />
+                        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                          <a
+                            href={`${b.mergedUrl}?download=1`}
+                            id={`btn-download-merged-${b.id}`}
+                            className="btn btn-primary btn-sm"
+                          >
+                            <Download size={13} />
+                            Download Final MP4
+                            {b.mergedSizeBytes ? ` (${formatBytes(b.mergedSizeBytes)})` : ""}
+                          </a>
+                          {b.mergedSrtUrl && (
+                            <a
+                              href={`${b.mergedSrtUrl}?download=1`}
+                              className="btn btn-secondary btn-sm"
+                            >
+                              <Subtitles size={13} />
+                              Combined SRT
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Source Clips List (in exact merge order) */}
                     <div className="table-list">
-                      {b.items.map((item) => (
+                      {b.items.map((item, idx) => (
                         <div
                           key={item.projectId}
                           className="list-row"
@@ -445,25 +609,37 @@ export function BatchStudio() {
                               flexWrap: "wrap",
                             }}
                           >
-                            <span style={{ fontWeight: 500, fontSize: 12.5 }}>
-                              {item.title}
-                            </span>
+                            <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                              <span
+                                className="badge badge-neutral"
+                                style={{ fontFamily: "var(--font-mono)", fontSize: 10.5 }}
+                              >
+                                {idx + 1}
+                              </span>
+                              <span style={{ fontWeight: 500, fontSize: 12.5 }}>
+                                {item.title}
+                              </span>
+                            </div>
                             {item.status === "ready" ? (
-                              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                                {item.exportUrl && (
-                                  <a
-                                    href={`${item.exportUrl}?download=1`}
-                                    className="btn btn-secondary btn-sm"
-                                    title={
-                                      item.exportSizeBytes
-                                        ? formatBytes(item.exportSizeBytes)
-                                        : "Download MP4"
-                                    }
-                                  >
-                                    <Download size={12} />
-                                    MP4
-                                  </a>
-                                )}
+                              <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-icon btn-sm"
+                                  aria-label={`Move ${item.title} earlier`}
+                                  disabled={idx === 0 || isExporting}
+                                  onClick={() => moveBatchItem(b.id, idx, -1)}
+                                >
+                                  <ArrowUp size={12} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-icon btn-sm"
+                                  aria-label={`Move ${item.title} later`}
+                                  disabled={idx === b.items.length - 1 || isExporting}
+                                  onClick={() => moveBatchItem(b.id, idx, 1)}
+                                >
+                                  <ArrowDown size={12} />
+                                </button>
                                 <Link
                                   href={`/editor/${item.projectId}`}
                                   className="btn btn-ghost btn-sm"
@@ -488,7 +664,7 @@ export function BatchStudio() {
                       ))}
                     </div>
 
-                    {/* Bulk Export & ZIP Download Bar */}
+                    {/* Merge Action Bar */}
                     {readyCount > 0 && (
                       <div
                         style={{
@@ -508,10 +684,10 @@ export function BatchStudio() {
                             justifyContent: "space-between",
                           }}
                         >
-                          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                             <select
                               className="select"
-                              aria-label="Bulk export resolution"
+                              aria-label="Merge export resolution"
                               style={{ padding: "5px 8px", fontSize: 12 }}
                               value={selectedExportRes}
                               disabled={isExporting}
@@ -533,38 +709,48 @@ export function BatchStudio() {
                               type="button"
                               className="btn btn-primary btn-sm"
                               disabled={isExporting}
-                              id={`btn-export-batch-${b.id}`}
-                              onClick={() => void triggerBulkExport(b)}
+                              id={`btn-merge-batch-${b.id}`}
+                              onClick={() => void triggerBatchExport(b, "merge")}
                             >
-                              {isExporting ? (
+                              {isExporting && b.exportMode !== "zip" ? (
                                 <>
                                   <Loader2 size={13} />
-                                  Exporting {b.exportProgress ?? 0}%
+                                  Merging {b.exportProgress ?? 0}%
                                 </>
                               ) : (
                                 <>
-                                  <Archive size={13} />
-                                  Export All ({readyCount}) as ZIP
+                                  <Film size={13} />
+                                  {b.mergedUrl
+                                    ? `Re-Merge (${readyCount}) into 1 Video`
+                                    : `Merge All (${readyCount}) into 1 Video`}
                                 </>
                               )}
                             </button>
                           </div>
 
-                          {b.exportStatus === "ready" && b.zipUrl && (
-                            <a
-                              href={`${b.zipUrl}?download=1`}
+                          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                            {b.zipUrl && (
+                              <a
+                                href={`${b.zipUrl}?download=1`}
+                                className="btn btn-ghost btn-sm"
+                              >
+                                <Download size={12} />
+                                ZIP
+                              </a>
+                            )}
+                            <button
+                              type="button"
                               className="btn btn-secondary btn-sm"
-                              id={`btn-download-zip-${b.id}`}
-                              style={{
-                                borderColor: "rgba(16, 185, 129, 0.55)",
-                                color: "var(--emerald)",
-                              }}
+                              disabled={isExporting}
+                              title="Download individual clip MP4s in a ZIP instead"
+                              onClick={() => void triggerBatchExport(b, "zip")}
                             >
-                              <Download size={13} />
-                              Download ZIP
-                              {b.zipSizeBytes ? ` (${formatBytes(b.zipSizeBytes)})` : ""}
-                            </a>
-                          )}
+                              <Archive size={12} />
+                              {isExporting && b.exportMode === "zip"
+                                ? `ZIP ${b.exportProgress ?? 0}%`
+                                : "Individual ZIP"}
+                            </button>
+                          </div>
                         </div>
 
                         {(isExporting || b.exportMessage) && (

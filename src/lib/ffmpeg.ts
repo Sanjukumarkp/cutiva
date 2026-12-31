@@ -485,3 +485,83 @@ export async function renderTimelineToMp4(opts: RenderOptions): Promise<{
     }
   }
 }
+
+export interface ConcatOptions {
+  inputPaths: string[];
+  outputPath: string;
+  aspectRatio: AspectRatio;
+  resolution: Resolution;
+  watermark: boolean;
+}
+
+/**
+ * Merges multiple normalized MP4 clips (same dimensions, 30fps, H.264/AAC)
+ * in exact order into one single final MP4 using FFmpeg's concat demuxer.
+ * Uses instant lossless stream-copy when watermark=false, or adds the Free-tier
+ * watermark in a single pass when watermark=true.
+ */
+export async function concatVideosToMp4(opts: ConcatOptions): Promise<{
+  outputPath: string;
+  fileSizeBytes: number;
+  outputDuration: number;
+}> {
+  if (opts.inputPaths.length === 0) {
+    throw new Error("No video clips provided to merge.");
+  }
+
+  await ensureDataDirs();
+  const listPath = path.join(
+    EXPORTS_DIR,
+    `concat_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.txt`
+  );
+
+  try {
+    const lines = opts.inputPaths.map((p) => {
+      const escaped = path.resolve(p).replace(/'/g, "'\\''");
+      return `file '${escaped}'`;
+    });
+    await fs.writeFile(listPath, `${lines.join("\n")}\n`, "utf8");
+
+    const args = ["-y", "-f", "concat", "-safe", "0", "-i", listPath];
+
+    if (opts.watermark) {
+      const { width, height } = getOutputDimensions(opts.aspectRatio, opts.resolution);
+      const wmSize = Math.round(height * 0.022);
+      const pad = Math.round(width * 0.045);
+      const crf = opts.resolution === "4k" ? "20" : opts.resolution === "1080p" ? "21" : "23";
+      args.push(
+        "-vf",
+        `drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:text='Cutiva FREE':x=w-tw-${pad}:y=${pad}:fontsize=${wmSize}:fontcolor=white@0.82:box=1:boxcolor=black@0.48:boxborderw=${Math.round(wmSize * 0.35)}`,
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        crf,
+        "-c:a",
+        "copy",
+        "-movflags",
+        "+faststart",
+        opts.outputPath
+      );
+    } else {
+      args.push("-c", "copy", "-movflags", "+faststart", opts.outputPath);
+    }
+
+    await execFileAsync("ffmpeg", args, { maxBuffer: 1024 * 1024 * 32 });
+
+    const [stat, probe] = await Promise.all([
+      fs.stat(opts.outputPath),
+      probeVideo(opts.outputPath),
+    ]);
+
+    return {
+      outputPath: opts.outputPath,
+      fileSizeBytes: stat.size,
+      outputDuration: Number(probe.duration.toFixed(2)),
+    };
+  } finally {
+    await fs.unlink(listPath).catch(() => {});
+  }
+}
+

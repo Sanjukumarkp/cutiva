@@ -11,6 +11,8 @@ export const dynamic = "force-dynamic";
 const BatchExportSchema = z.object({
   resolution: ResolutionSchema.optional(),
   burnCaptions: z.boolean().default(true),
+  mode: z.enum(["merge", "zip"]).default("merge"),
+  projectOrder: z.array(z.string()).optional(),
 });
 
 export async function POST(
@@ -49,7 +51,7 @@ export async function POST(
   const readyCount = batch.items.filter((i) => i.status === "ready").length;
   if (readyCount === 0) {
     return NextResponse.json(
-      { error: "No completed clips are ready to export yet." },
+      { error: "No completed clips are ready to merge yet." },
       { status: 400 }
     );
   }
@@ -57,6 +59,8 @@ export async function POST(
   void runBatchExportInBackground(batch, {
     resolution,
     burnCaptions: parsed.data.burnCaptions,
+    mode: parsed.data.mode,
+    projectOrder: parsed.data.projectOrder,
   });
 
   return NextResponse.json(
@@ -64,6 +68,7 @@ export async function POST(
       started: true,
       batchId: batch.id,
       resolution,
+      mode: parsed.data.mode,
       clipsQueued: readyCount,
     },
     { status: 202 }

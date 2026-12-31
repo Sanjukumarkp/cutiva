@@ -1,9 +1,13 @@
 import fs from "fs/promises";
 import path from "path";
 import JSZip from "jszip";
-import { generateSrtSubtitles } from "./captions";
-import { renderTimelineToMp4 } from "./ffmpeg";
-import { PLAN_ENTITLEMENTS } from "./presets";
+import {
+  generateSrtSubtitles,
+  groupWordsIntoChunks,
+  mapWordsToOutputTimeline,
+} from "./captions";
+import { concatVideosToMp4, probeVideo, renderTimelineToMp4 } from "./ffmpeg";
+import { PLAN_ENTITLEMENTS, getBrandPreset } from "./presets";
 import {
   EXPORTS_DIR,
   ensureDataDirs,
@@ -12,7 +16,7 @@ import {
   updateBatch,
   updateProject,
 } from "./store";
-import { BatchJob, Resolution } from "./types";
+import { BatchJob, ProjectRecord, Resolution } from "./types";
 
 function slugify(input: string): string {
   return (
@@ -24,26 +28,87 @@ function slugify(input: string): string {
   );
 }
 
+function formatSrtTime(sec: number): string {
+  const s = Math.max(0, sec);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  const whole = Math.floor(rem);
+  const ms = Math.floor((rem - whole) * 1000);
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(whole).padStart(2, "0")},${String(ms).padStart(3, "0")}`;
+}
+
+function buildCombinedSrt(
+  slots: Array<{ project: ProjectRecord; durationSec: number }>
+): string {
+  const cues: string[] = [];
+  let offset = 0;
+  let cueIndex = 1;
+
+  for (const slot of slots) {
+    const mapped = mapWordsToOutputTimeline(
+      slot.project.timeline.words,
+      slot.project.timeline.segments
+    );
+    const chunks = groupWordsIntoChunks(
+      mapped,
+      slot.project.timeline.captionStyle.wordsPerLine
+    );
+    for (const chunk of chunks) {
+      const text = chunk.words.map((w) => w.text).join(" ");
+      if (!text.trim()) continue;
+      cues.push(
+        `${cueIndex++}\n${formatSrtTime(offset + chunk.start)} --> ${formatSrtTime(offset + chunk.end)}\n${text}\n`
+      );
+    }
+    offset += slot.durationSec;
+  }
+
+  return cues.join("\n");
+}
+
+function orderReadyItems(batch: BatchJob, projectOrder?: string[]) {
+  const ready = batch.items.filter((i) => i.status === "ready");
+  if (!projectOrder || projectOrder.length === 0) return ready;
+  const rank = new Map(projectOrder.map((id, idx) => [id, idx]));
+  return [...ready].sort((a, b) => {
+    const ra = rank.has(a.projectId) ? (rank.get(a.projectId) as number) : 9999;
+    const rb = rank.has(b.projectId) ? (rank.get(b.projectId) as number) : 9999;
+    return ra - rb;
+  });
+}
+
 /**
- * Renders every ready clip in a batch (bounded concurrency = 2), saves each export
- * on its project record, and bundles all MP4s + synced SRT files into one ZIP archive.
+ * Exports a batch either by:
+ * - "merge" (default): normalizing/trimming each ready clip in order and concatenating
+ *   all of them into ONE single final MP4 (+ combined synced SRT).
+ * - "zip": rendering individual MP4s + SRTs and bundling them into a ZIP archive.
  */
 export async function runBatchExportInBackground(
   batch: BatchJob,
-  opts: { resolution: Resolution; burnCaptions: boolean }
+  opts: {
+    resolution: Resolution;
+    burnCaptions: boolean;
+    mode?: "merge" | "zip";
+    projectOrder?: string[];
+  }
 ): Promise<void> {
   await ensureDataDirs();
+  const mode = opts.mode ?? "merge";
   const settings = await getSettings();
   const entitlements = PLAN_ENTITLEMENTS[settings.planTier];
   const watermark = !entitlements.watermarkFree;
+  const preset = getBrandPreset(batch.presetId);
+  const sharedAspectRatio = preset.aspectRatio;
 
-  const readyItems = batch.items.filter((i) => i.status === "ready");
+  const readyItems = orderReadyItems(batch, opts.projectOrder);
   if (readyItems.length === 0) {
     await updateBatch(batch.id, (b) => ({
       ...b,
+      exportMode: mode,
       exportStatus: "error",
       exportProgress: 0,
-      exportMessage: "No ready clips available to export.",
+      exportMessage: "No ready clips available to merge.",
     }));
     return;
   }
@@ -51,27 +116,53 @@ export async function runBatchExportInBackground(
   await updateBatch(batch.id, (b) => ({
     ...b,
     targetResolution: opts.resolution,
+    exportMode: mode,
     exportStatus: "exporting",
     exportProgress: 5,
-    exportMessage: `Rendering 0/${readyItems.length} clips (${opts.resolution.toUpperCase()})...`,
-    zipUrl: undefined,
-    zipFilename: undefined,
-    zipSizeBytes: undefined,
+    exportMessage:
+      mode === "merge"
+        ? `Preparing 0/${readyItems.length} clips to merge into 1 video (${opts.resolution.toUpperCase()})...`
+        : `Rendering 0/${readyItems.length} clips (${opts.resolution.toUpperCase()})...`,
+    items: opts.projectOrder?.length
+      ? [
+          ...readyItems,
+          ...b.items.filter((i) => i.status !== "ready"),
+        ]
+      : b.items,
+    ...(mode === "merge"
+      ? {
+          mergedUrl: undefined,
+          mergedFilename: undefined,
+          mergedDuration: undefined,
+          mergedSizeBytes: undefined,
+          mergedResolution: undefined,
+          mergedSrtUrl: undefined,
+          mergedWatermark: undefined,
+        }
+      : {
+          zipUrl: undefined,
+          zipFilename: undefined,
+          zipSizeBytes: undefined,
+        }),
   }));
 
   let doneCount = 0;
   let cursor = 0;
-  const renderedFiles: Array<{
-    projectId: string;
+
+  type SlotResult = {
+    project: ProjectRecord;
     safeBase: string;
     mp4Path: string;
     mp4Filename: string;
     srtContent: string;
-  }> = [];
+    actualDuration: number;
+  };
+  const slots: Array<SlotResult | null> = Array(readyItems.length).fill(null);
 
   const worker = async () => {
     while (cursor < readyItems.length) {
-      const item = readyItems[cursor++];
+      const idx = cursor++;
+      const item = readyItems[idx];
       try {
         const project = await getProject(item.projectId);
         if (!project) continue;
@@ -83,28 +174,20 @@ export async function runBatchExportInBackground(
           words: project.timeline.words,
           captionStyle: project.timeline.captionStyle,
           audio: project.timeline.audio,
-          aspectRatio: project.timeline.exportConfig.aspectRatio,
+          // Merge mode enforces one shared aspect ratio so every clip matches dimensions for concat
+          aspectRatio:
+            mode === "merge"
+              ? sharedAspectRatio
+              : project.timeline.exportConfig.aspectRatio,
           resolution: opts.resolution,
           burnCaptions: opts.burnCaptions,
-          watermark,
+          // In merge mode, apply Free-tier watermark once across the final combined video
+          watermark: mode === "merge" ? false : watermark,
         });
 
-        const exportRecord = {
-          id: `exp_${Date.now()}_${doneCount}`,
-          createdAt: new Date().toISOString(),
-          resolution: opts.resolution,
-          aspectRatio: project.timeline.exportConfig.aspectRatio,
-          watermark,
-          outputDuration: rendered.outputDuration,
-          fileSizeBytes: rendered.fileSizeBytes,
-          url: `/api/media/exports/${rendered.filename}`,
-          filename: rendered.filename,
-        };
-
-        await updateProject(project.id, (curr) => ({
-          ...curr,
-          exports: [exportRecord, ...curr.exports].slice(0, 10),
-        }));
+        const probed = await probeVideo(rendered.outputPath).catch(() => null);
+        const actualDuration =
+          probed && probed.duration > 0 ? probed.duration : rendered.outputDuration;
 
         const srtContent = generateSrtSubtitles(
           project.timeline.words,
@@ -112,31 +195,58 @@ export async function runBatchExportInBackground(
           project.timeline.captionStyle.wordsPerLine
         );
 
-        renderedFiles.push({
-          projectId: project.id,
-          safeBase: `${String(renderedFiles.length + 1).padStart(2, "0")}_${slugify(project.title)}`,
+        slots[idx] = {
+          project,
+          safeBase: `${String(idx + 1).padStart(2, "0")}_${slugify(project.title)}`,
           mp4Path: rendered.outputPath,
           mp4Filename: rendered.filename,
           srtContent,
-        });
+          actualDuration,
+        };
+
+        if (mode === "zip") {
+          const exportRecord = {
+            id: `exp_${Date.now()}_${idx}`,
+            createdAt: new Date().toISOString(),
+            resolution: opts.resolution,
+            aspectRatio: project.timeline.exportConfig.aspectRatio,
+            watermark,
+            outputDuration: rendered.outputDuration,
+            fileSizeBytes: rendered.fileSizeBytes,
+            url: `/api/media/exports/${rendered.filename}`,
+            filename: rendered.filename,
+          };
+
+          await updateProject(project.id, (curr) => ({
+            ...curr,
+            exports: [exportRecord, ...curr.exports].slice(0, 10),
+          }));
+
+          await updateBatch(batch.id, (b) => ({
+            ...b,
+            items: b.items.map((it) =>
+              it.projectId === item.projectId
+                ? {
+                    ...it,
+                    exportUrl: exportRecord.url,
+                    exportFilename: exportRecord.filename,
+                    exportedResolution: opts.resolution,
+                    exportSizeBytes: rendered.fileSizeBytes,
+                  }
+                : it
+            ),
+          }));
+        }
 
         doneCount++;
-        const pct = Math.min(88, Math.round((doneCount / readyItems.length) * 85));
+        const pct = Math.min(84, Math.round((doneCount / readyItems.length) * 80));
         await updateBatch(batch.id, (b) => ({
           ...b,
           exportProgress: pct,
-          exportMessage: `Rendered ${doneCount}/${readyItems.length} clips (${opts.resolution.toUpperCase()})...`,
-          items: b.items.map((it) =>
-            it.projectId === item.projectId
-              ? {
-                  ...it,
-                  exportUrl: exportRecord.url,
-                  exportFilename: exportRecord.filename,
-                  exportedResolution: opts.resolution,
-                  exportSizeBytes: rendered.fileSizeBytes,
-                }
-              : it
-          ),
+          exportMessage:
+            mode === "merge"
+              ? `Prepared ${doneCount}/${readyItems.length} clips — combining next...`
+              : `Rendered ${doneCount}/${readyItems.length} clips (${opts.resolution.toUpperCase()})...`,
         }));
       } catch (err) {
         doneCount++;
@@ -159,13 +269,78 @@ export async function runBatchExportInBackground(
     Array.from({ length: Math.min(2, readyItems.length) }, () => worker())
   );
 
+  const renderedFiles = slots.filter((s): s is SlotResult => s !== null);
   if (renderedFiles.length === 0) {
     await updateBatch(batch.id, (b) => ({
       ...b,
       exportStatus: "error",
       exportProgress: 0,
-      exportMessage: "All batch exports failed.",
+      exportMessage: "All clip renders failed.",
     }));
+    return;
+  }
+
+  if (mode === "merge") {
+    try {
+      await updateBatch(batch.id, (b) => ({
+        ...b,
+        exportProgress: 90,
+        exportMessage: `Merging ${renderedFiles.length} clips into 1 single video...`,
+      }));
+
+      const stamp = Date.now();
+      const baseName = `cutiva_${slugify(batch.name)}_merged_${opts.resolution}_${stamp}`;
+      const mergedFilename = `${baseName}.mp4`;
+      const mergedPath = path.join(EXPORTS_DIR, mergedFilename);
+
+      const merged = await concatVideosToMp4({
+        inputPaths: renderedFiles.map((f) => f.mp4Path),
+        outputPath: mergedPath,
+        aspectRatio: sharedAspectRatio,
+        resolution: opts.resolution,
+        watermark,
+      });
+
+      const combinedSrt = buildCombinedSrt(
+        renderedFiles.map((f) => ({
+          project: f.project,
+          durationSec: f.actualDuration,
+        }))
+      );
+      let mergedSrtUrl: string | undefined;
+      if (combinedSrt.trim()) {
+        const srtFilename = `${baseName}.srt`;
+        await fs.writeFile(path.join(EXPORTS_DIR, srtFilename), combinedSrt, "utf8");
+        mergedSrtUrl = `/api/media/exports/${srtFilename}`;
+      }
+
+      await updateBatch(batch.id, (b) => ({
+        ...b,
+        exportStatus: "ready",
+        exportProgress: 100,
+        exportMessage: `Merged ${renderedFiles.length} clip${renderedFiles.length > 1 ? "s" : ""} into 1 final video (${merged.outputDuration.toFixed(1)}s, ${watermark ? "watermarked" : "watermark-free"})`,
+        mergedUrl: `/api/media/exports/${mergedFilename}`,
+        mergedFilename,
+        mergedDuration: merged.outputDuration,
+        mergedSizeBytes: merged.fileSizeBytes,
+        mergedResolution: opts.resolution,
+        mergedSrtUrl,
+        mergedWatermark: watermark,
+      }));
+    } catch (err) {
+      await updateBatch(batch.id, (b) => ({
+        ...b,
+        exportStatus: "error",
+        exportProgress: 0,
+        exportMessage:
+          err instanceof Error ? `Merge failed: ${err.message}` : "Merge failed",
+      }));
+    } finally {
+      // Remove temporary intermediate per-clip MP4s so only the single combined final video remains
+      for (const file of renderedFiles) {
+        await fs.unlink(file.mp4Path).catch(() => {});
+      }
+    }
     return;
   }
 

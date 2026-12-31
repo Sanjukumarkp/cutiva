@@ -2,6 +2,7 @@ import fs from "fs/promises";
 import path from "path";
 import { applyAutoCut, applyDeadSpaceRemoval, detectHighlights } from "./adapters/llm";
 import { transcribeMedia } from "./adapters/stt";
+import { runBatchExportInBackground } from "./batchExport";
 import {
   buildBRollRangesFromSceneChanges,
   computeWaveformPeaks,
@@ -24,6 +25,7 @@ import {
   THUMBS_DIR,
   UPLOADS_DIR,
   ensureDataDirs,
+  getBatch,
   getSettings,
   saveProject,
   updateBatch,
@@ -324,6 +326,18 @@ export async function runBatchInBackground(
   await Promise.all(
     Array.from({ length: Math.min(concurrency, uploads.length) }, () => worker())
   );
+
+  // Automatically combine & merge all completed clips into ONE final MP4 video
+  if (batch.autoMerge !== false) {
+    const latest = await getBatch(batch.id);
+    if (latest && latest.items.some((i) => i.status === "ready")) {
+      await runBatchExportInBackground(latest, {
+        resolution: latest.targetResolution,
+        burnCaptions: true,
+        mode: "merge",
+      });
+    }
+  }
 }
 
 export async function saveUploadedFile(

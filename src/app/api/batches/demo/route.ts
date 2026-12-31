@@ -29,6 +29,8 @@ export async function POST() {
     presetId: "ugc_snappy",
     targetResolution: "1080p",
     status: "completed",
+    autoMerge: true,
+    exportMode: "merge",
     exportStatus: "idle",
     exportProgress: 0,
     exportMessage: "",
