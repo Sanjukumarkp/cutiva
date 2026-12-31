@@ -47,6 +47,7 @@ import {
 } from "@/lib/types";
 
 type LeftTab = "transcript" | "autocut" | "captions";
+type MobileTab = "preview" | "autocut" | "transcript" | "captions" | "agent";
 
 function buildPreviewCaptionChunk(
   timeline: TimelineState,
@@ -78,6 +79,7 @@ export function VideoEditor({ projectId }: { projectId: string }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [leftTab, setLeftTab] = useState<LeftTab>("autocut");
+  const [mobileTab, setMobileTab] = useState<MobileTab>("preview");
   const [titleDraft, setTitleDraft] = useState("");
 
   // Playback state
@@ -640,7 +642,13 @@ export function VideoEditor({ projectId }: { projectId: string }) {
       {/* Main 3-Pane Workspace */}
       <div className="editor-main">
         {/* Left Inspector */}
-        <aside className="editor-pane editor-pane-left">
+        <aside
+          className={`editor-pane editor-pane-left${
+            mobileTab === "autocut" || mobileTab === "transcript" || mobileTab === "captions"
+              ? " mobile-visible"
+              : ""
+          }`}
+        >
           <div className="pane-tabs">
             <button
               type="button"
@@ -1224,7 +1232,9 @@ export function VideoEditor({ projectId }: { projectId: string }) {
         </aside>
 
         {/* Center Video Preview Stage */}
-        <section className="editor-stage">
+        <section
+          className={`editor-stage${mobileTab === "preview" ? " mobile-visible" : ""}`}
+        >
           <div className={`video-frame-wrap ${aspectClass}`}>
             <video
               ref={videoRef}
@@ -1346,7 +1356,9 @@ export function VideoEditor({ projectId }: { projectId: string }) {
         </section>
 
         {/* Right AI Agent Command Bar */}
-        <aside className="editor-pane editor-pane-right">
+        <aside
+          className={`editor-pane editor-pane-right${mobileTab === "agent" ? " mobile-visible" : ""}`}
+        >
           <div
             style={{
               padding: "12px 14px",
@@ -1425,7 +1437,9 @@ export function VideoEditor({ projectId }: { projectId: string }) {
       </div>
 
       {/* Bottom Interactive Timeline Dock */}
-      <div className="timeline-dock">
+      <div
+        className={`timeline-dock${mobileTab === "preview" ? " mobile-visible" : ""}`}
+      >
         <div className="timeline-toolbar">
           <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
             <span style={{ fontWeight: 600, color: "var(--text)" }}>Timeline</span>
@@ -1523,6 +1537,64 @@ export function VideoEditor({ projectId }: { projectId: string }) {
           </div>
         </div>
       </div>
+
+      {/* Mobile Bottom Tab Bar */}
+      <nav className="mobile-editor-tabs" aria-label="Mobile editor panels">
+        <button
+          type="button"
+          id="mobile-tab-preview"
+          className={`mobile-editor-tab${mobileTab === "preview" ? " active" : ""}`}
+          onClick={() => setMobileTab("preview")}
+        >
+          <Play size={16} />
+          <span>Preview</span>
+        </button>
+        <button
+          type="button"
+          id="mobile-tab-autocut"
+          className={`mobile-editor-tab${mobileTab === "autocut" ? " active" : ""}`}
+          onClick={() => {
+            setLeftTab("autocut");
+            setMobileTab("autocut");
+          }}
+        >
+          <Wand2 size={16} />
+          <span>AI Cut</span>
+        </button>
+        <button
+          type="button"
+          id="mobile-tab-transcript"
+          className={`mobile-editor-tab${mobileTab === "transcript" ? " active" : ""}`}
+          onClick={() => {
+            setLeftTab("transcript");
+            setMobileTab("transcript");
+          }}
+        >
+          <FileText size={16} />
+          <span>Script</span>
+        </button>
+        <button
+          type="button"
+          id="mobile-tab-captions"
+          className={`mobile-editor-tab${mobileTab === "captions" ? " active" : ""}`}
+          onClick={() => {
+            setLeftTab("captions");
+            setMobileTab("captions");
+          }}
+        >
+          <Captions size={16} />
+          <span>Captions</span>
+        </button>
+        <button
+          type="button"
+          id="mobile-tab-agent"
+          className={`mobile-editor-tab${mobileTab === "agent" ? " active" : ""}`}
+          onClick={() => setMobileTab("agent")}
+        >
+          <Sparkles size={16} />
+          <span>Agent</span>
+        </button>
+      </nav>
 
       {/* Export Modal */}
       {exportOpen && (
