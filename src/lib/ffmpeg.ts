@@ -430,7 +430,10 @@ export async function renderTimelineToMp4(opts: RenderOptions): Promise<{
     if (Math.abs(opts.audio.volume - 1) > 0.02) {
       audioPost.push(`volume=${opts.audio.volume.toFixed(2)}`);
     }
-    audioPost.push(`loudnorm=I=${opts.audio.normalizeLufs}:TP=-1.5:LRA=11`);
+    audioPost.push(
+      `loudnorm=I=${opts.audio.normalizeLufs}:TP=-1.5:LRA=11`,
+      "aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo"
+    );
     filterParts.push(`[acat]${audioPost.join(",")}[aout]`);
 
     const crf = opts.resolution === "4k" ? "20" : opts.resolution === "1080p" ? "21" : "23";

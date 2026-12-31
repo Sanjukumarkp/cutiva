@@ -427,6 +427,31 @@ try {
   );
 
   console.log("PASS 6: OpenTimelineIO Timeline.1 export valid, excludes disabled cuts, keeps B-roll");
+
+  // 7. 100% silent B-roll clip (no hard scene cuts, no transcript) must NEVER be wiped out
+  const fullySilentClip = makeTimeline({
+    duration: 4.459,
+    words: [],
+    silences: [{ start: 0, end: 4.481 }],
+    autoCut: {
+      silenceThresholdSec: 0.35,
+      silencePaddingMs: 95,
+      preserveBRoll: true,
+      noiseDb: -32,
+      removeFillers: true,
+      removeRetakes: true,
+    },
+  });
+  const silentRes = applyDeadSpaceRemoval(fullySilentClip);
+  const silentEnabled = silentRes.timeline.segments.filter((s) => s.enabled);
+  assert.ok(silentEnabled.length === 1, "Expected 100% silent clip to keep 1 enabled segment");
+  assert.equal(silentEnabled[0].sourceStart, 0);
+  assert.equal(silentEnabled[0].sourceEnd, 4.459);
+  assert.equal(silentEnabled[0].label, "B-roll preserved");
+  assert.equal(silentRes.cutCount, 0, "Expected 0 cuts on a fully silent B-roll clip");
+  assert.equal(silentRes.keptBRollCount, 1, "Expected keptBRollCount=1 on fully silent clip");
+
+  console.log("PASS 7: 100% silent B-roll clip preserved intact (never returns 0 enabled segments)");
   console.log("ALL CUT PLANNER TESTS PASSED!");
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

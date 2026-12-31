@@ -660,6 +660,11 @@ export function BatchStudio() {
                               style={{ width: `${item.progress}%` }}
                             />
                           </div>
+                          {item.error && (
+                            <span style={{ fontSize: 11.5, color: "#fca5a5" }}>
+                              {item.error}
+                            </span>
+                          )}
                         </div>
                       ))}
                     </div>

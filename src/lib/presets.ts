@@ -96,6 +96,19 @@ export const CAPTION_PRESETS: CaptionPresetDef[] = [
 
 export const BRAND_PRESETS: BrandPreset[] = [
   {
+    id: "merge_full_clips",
+    name: "Combine As-Is (Keep Full Clips)",
+    description: "No trimming — merges 100% of every uploaded clip in exact order (best for B-roll & reels)",
+    captionPresetId: "minimal_white",
+    aspectRatio: "9:16",
+    silenceThresholdSec: 0.8,
+    silencePaddingMs: 150,
+    removeFillers: false,
+    removeRetakes: false,
+    autoApplyDeadSpace: false,
+    autoApplyAutoCut: false,
+  },
+  {
     id: "ugc_snappy",
     name: "Snappy UGC Ad",
     description: "Tight 0.35s silence trim, removes fillers & retakes, bold amber captions",

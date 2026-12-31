@@ -114,15 +114,14 @@ function alignLocally(
 ): TranscribeResult {
   const speechSpans = invertSilencesToSpeech(duration, silences);
   const cleanScript = script.trim();
-  const tokens = cleanScript
-    ? cleanScript.split(/\s+/).filter(Boolean)
-    : speechSpans.flatMap((_, idx) =>
-        idx === 0
-          ? ["Stop", "scrolling", "real", "quick."]
-          : idx === speechSpans.length - 1
-            ? ["Link", "is", "right", "below!"]
-            : ["Here", "is", "the", "quick", "breakdown."]
-      );
+  if (!cleanScript) {
+    return {
+      provider: "local-no-stt",
+      words: [],
+      transcriptText: "",
+    };
+  }
+  const tokens = cleanScript.split(/\s+/).filter(Boolean);
 
   const totalSpeech =
     speechSpans.reduce((acc, s) => acc + (s.end - s.start), 0) || duration || 1;

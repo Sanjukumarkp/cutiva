@@ -167,11 +167,34 @@ export async function runBatchExportInBackground(
         const project = await getProject(item.projectId);
         if (!project) continue;
 
+        const hasEnabledSegment = project.timeline.segments.some(
+          (s) => s.enabled && s.sourceEnd - s.sourceStart >= 0.08
+        );
+        const safeSegments =
+          hasEnabledSegment || project.timeline.duration <= 0
+            ? project.timeline.segments
+            : [
+                {
+                  id: "seg_broll_fallback",
+                  sourceStart: 0,
+                  sourceEnd: Number(project.timeline.duration.toFixed(3)),
+                  enabled: true,
+                  reason: "speech" as const,
+                  label: "B-roll preserved",
+                },
+              ];
+        const hasRealCaptions =
+          project.timeline.words.length > 0 &&
+          !(
+            project.sttProvider === "local-silence-align" &&
+            !project.script.trim()
+          );
+
         const rendered = await renderTimelineToMp4({
           projectId: project.id,
           sourcePath: project.originalPath,
-          segments: project.timeline.segments,
-          words: project.timeline.words,
+          segments: safeSegments,
+          words: hasRealCaptions ? project.timeline.words : [],
           captionStyle: project.timeline.captionStyle,
           audio: project.timeline.audio,
           // Merge mode enforces one shared aspect ratio so every clip matches dimensions for concat
@@ -180,7 +203,7 @@ export async function runBatchExportInBackground(
               ? sharedAspectRatio
               : project.timeline.exportConfig.aspectRatio,
           resolution: opts.resolution,
-          burnCaptions: opts.burnCaptions,
+          burnCaptions: opts.burnCaptions && hasRealCaptions,
           // In merge mode, apply Free-tier watermark once across the final combined video
           watermark: mode === "merge" ? false : watermark,
         });
@@ -189,20 +212,41 @@ export async function runBatchExportInBackground(
         const actualDuration =
           probed && probed.duration > 0 ? probed.duration : rendered.outputDuration;
 
-        const srtContent = generateSrtSubtitles(
-          project.timeline.words,
-          project.timeline.segments,
-          project.timeline.captionStyle.wordsPerLine
-        );
+        const srtContent = hasRealCaptions
+          ? generateSrtSubtitles(
+              project.timeline.words,
+              safeSegments,
+              project.timeline.captionStyle.wordsPerLine
+            )
+          : "";
 
         slots[idx] = {
-          project,
+          project: hasRealCaptions
+            ? { ...project, timeline: { ...project.timeline, segments: safeSegments } }
+            : {
+                ...project,
+                timeline: { ...project.timeline, segments: safeSegments, words: [] },
+              },
           safeBase: `${String(idx + 1).padStart(2, "0")}_${slugify(project.title)}`,
           mp4Path: rendered.outputPath,
           mp4Filename: rendered.filename,
           srtContent,
           actualDuration,
         };
+
+        // Clear any stale per-item error and keep editedDuration accurate
+        await updateBatch(batch.id, (b) => ({
+          ...b,
+          items: b.items.map((it) =>
+            it.projectId === item.projectId
+              ? {
+                  ...it,
+                  error: undefined,
+                  editedDuration: Number(actualDuration.toFixed(2)),
+                }
+              : it
+          ),
+        }));
 
         if (mode === "zip") {
           const exportRecord = {

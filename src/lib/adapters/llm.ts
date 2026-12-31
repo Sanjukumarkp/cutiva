@@ -229,6 +229,37 @@ export function applyDeadSpaceRemoval(
   }
 
   const normalizedSegments = normalizeSegments(segments, dur);
+  const totalEnabledSec = normalizedSegments
+    .filter((s) => s.enabled)
+    .reduce((acc, s) => acc + (s.sourceEnd - s.sourceStart), 0);
+
+  // Never wipe out an entire silent B-roll / ambient clip
+  if (totalEnabledSec < 0.15 && dur > 0) {
+    const fullBRollSegment: Segment = {
+      id: "seg_broll_full",
+      sourceStart: 0,
+      sourceEnd: Number(dur.toFixed(3)),
+      enabled: true,
+      reason: "speech",
+      label: "B-roll preserved",
+    };
+    const preservedWords = timeline.words.map((w) => ({ ...w, deleted: false }));
+    const safety = evaluateRemovalSafety(preservedWords);
+    return {
+      timeline: {
+        ...timeline,
+        autoCut,
+        segments: [fullBRollSegment],
+        words: preservedWords,
+      },
+      removedSec: 0,
+      cutCount: 0,
+      keptBRollCount: Math.max(1, keptBRollCount),
+      removedWordPercent: safety.removedWordPercent,
+      warning: safety.warning,
+    };
+  }
+
   const updatedWords = timeline.words.map((w) => {
     const mid = (w.start + w.end) / 2;
     const inDisabled = normalizedSegments.some(
