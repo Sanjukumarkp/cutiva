@@ -1,34 +1,25 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Cutiva — AI Video Editor for UGC & Short-Form Creators
 
-## Getting Started
+Cutiva is a talking-head AI video editor built with **Next.js 16**, **TypeScript**, **FFmpeg / libass**, and pluggable AI adapters. Designed for UGC creators, short-form videos, and affiliate clips.
 
-First, run the development server:
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/Sanjukumarkp/cutiva)
 
+## Features
+- **Auto-cut & dead-space removal:** FFmpeg `silencedetect` + padding sliders, filler & retake phrase detection, soft-cut reversible timeline.
+- **Highlight finding:** Ranks short-form hook & affiliate CTA clips with one-click isolation.
+- **Auto captions & SRT export:** Animated word-highlight ASS captions burned into MP4 exports (`Inter` font) plus synced `.srt` downloads.
+- **Inline transcript editor:** Seek/Cut and Edit Text modes with **Find & Replace** for product names, prices, and discount codes.
+- **Teleprompter recorder:** In-browser `getUserMedia` camera + scrolling script overlay linked directly to the AI editor.
+- **Batch editing (up to 10 videos):** Shared Brand Presets, concurrent processing, bulk MP4 + SRT export bundled into a downloadable **ZIP**.
+- **Watermark-free exports up to 4K (`2160×3840`):** Proxy-to-source relinking with server-side plan entitlement checks (`Free` / `Creator` / `Pro 4K`).
+- **Swappable cloud adapters:** Works out of the box locally; set `DEEPGRAM_API_KEY`, `GEMINI_API_KEY`, or `R2_BUCKET_NAME` to upgrade.
+
+## Quick Start (Local)
 ```bash
+npm install
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
+Requires `ffmpeg` and `ffprobe` on `PATH` (plus `fonts-inter` recommended for caption burn-in).
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
-
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
-
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## Deployment
+See [DEPLOY.md](./DEPLOY.md) for **Render Blueprint** (`render.yaml`), **Railway**, and **Docker Compose** instructions.
