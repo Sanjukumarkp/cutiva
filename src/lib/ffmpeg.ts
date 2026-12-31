@@ -8,6 +8,7 @@ import { EXPORTS_DIR, ensureDataDirs } from "./store";
 import {
   AspectRatio,
   AudioConfig,
+  BRollRange,
   CaptionStyleConfig,
   Resolution,
   Segment,
@@ -217,6 +218,79 @@ export async function detectSilences(
   } catch {
     return [];
   }
+}
+
+/**
+ * Detects visual scene-change timestamps (seconds) using FFmpeg's built-in
+ * select='gt(scene,threshold)',showinfo filter while skipping audio decoding (-an).
+ * Fails gracefully returning [] for audio-only inputs or FFmpeg errors.
+ */
+export async function detectSceneChanges(
+  videoPath: string,
+  threshold = 0.28
+): Promise<number[]> {
+  try {
+    const safeThreshold = Math.max(0.05, Math.min(0.95, threshold));
+    const { stderr } = await execFileAsync(
+      "ffmpeg",
+      [
+        "-i",
+        videoPath,
+        "-an",
+        "-vf",
+        `select='gt(scene,${safeThreshold.toFixed(2)})',showinfo`,
+        "-f",
+        "null",
+        "-",
+      ],
+      { maxBuffer: 1024 * 1024 * 16 }
+    );
+    const timestamps: number[] = [];
+    for (const line of stderr.split("\n")) {
+      const m = line.match(/pts_time:([0-9.]+)/);
+      if (!m) continue;
+      const t = Number(m[1]);
+      if (!Number.isFinite(t) || t < 0) continue;
+      const last = timestamps[timestamps.length - 1];
+      if (last === undefined || t - last >= 0.15) {
+        timestamps.push(Number(t.toFixed(3)));
+      }
+    }
+    return timestamps;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Converts scene-change timestamps into merged, clamped B-roll protection windows.
+ */
+export function buildBRollRangesFromSceneChanges(
+  timestamps: number[],
+  duration: number,
+  padBeforeSec = 0.5,
+  padAfterSec = 1.5
+): BRollRange[] {
+  if (!timestamps.length || duration <= 0) return [];
+  const raw = timestamps
+    .map((t) => ({
+      start: Math.max(0, Number((t - padBeforeSec).toFixed(3))),
+      end: Math.min(duration, Number((t + padAfterSec).toFixed(3))),
+      reason: "scene_change" as const,
+    }))
+    .filter((r) => r.end > r.start)
+    .sort((a, b) => a.start - b.start);
+
+  const merged: BRollRange[] = [];
+  for (const curr of raw) {
+    const prev = merged[merged.length - 1];
+    if (prev && curr.start <= prev.end) {
+      prev.end = Math.max(prev.end, curr.end);
+    } else {
+      merged.push({ ...curr });
+    }
+  }
+  return merged;
 }
 
 export async function generateThumbnail(

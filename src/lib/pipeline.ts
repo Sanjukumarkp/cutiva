@@ -3,7 +3,9 @@ import path from "path";
 import { applyAutoCut, applyDeadSpaceRemoval, detectHighlights } from "./adapters/llm";
 import { transcribeMedia } from "./adapters/stt";
 import {
+  buildBRollRangesFromSceneChanges,
   computeWaveformPeaks,
+  detectSceneChanges,
   detectSilences,
   extractAudioWav,
   generateThumbnail,
@@ -109,6 +111,7 @@ export async function processIngestedVideo(
       autoCut: {
         silenceThresholdSec: preset.silenceThresholdSec,
         silencePaddingMs: preset.silencePaddingMs,
+        preserveBRoll: true,
         noiseDb: -32,
         removeFillers: preset.removeFillers,
         removeRetakes: preset.removeRetakes,
@@ -139,8 +142,12 @@ export async function processIngestedVideo(
     await extractAudioWav(proxyPath, wavPath);
     const waveformPeaks = await computeWaveformPeaks(wavPath, 180);
 
-    await report(65, "Detecting dead-space pauses via FFmpeg...");
-    const silences = await detectSilences(wavPath, -32, 0.28);
+    await report(65, "Detecting dead-space pauses & scene changes via FFmpeg...");
+    const [silences, sceneChanges] = await Promise.all([
+      detectSilences(wavPath, -32, 0.28),
+      detectSceneChanges(proxyPath, 0.28),
+    ]);
+    const bRollRanges = buildBRollRangesFromSceneChanges(sceneChanges, duration);
 
     await report(80, "Transcribing & syncing word-level timestamps...");
     const stt = await transcribeMedia({
@@ -167,6 +174,7 @@ export async function processIngestedVideo(
       ],
       words: stt.words,
       silences,
+      bRollRanges,
       waveformPeaks,
     };
 
@@ -176,6 +184,11 @@ export async function processIngestedVideo(
       const ds = applyDeadSpaceRemoval(timeline);
       timeline = ds.timeline;
       if (ds.cutCount > 0) notes.push(`removed ${ds.cutCount} dead-space gaps`);
+      if (ds.keptBRollCount > 0) {
+        notes.push(
+          `kept ${ds.keptBRollCount} silent B-roll segment${ds.keptBRollCount > 1 ? "s" : ""}`
+        );
+      }
     }
     if (preset.autoApplyAutoCut) {
       const ac = applyAutoCut(timeline);

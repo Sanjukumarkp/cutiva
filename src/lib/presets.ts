@@ -1,6 +1,8 @@
 import {
+  AutoCutSettings,
   BrandPreset,
   CaptionStyleConfig,
+  CutMode,
   PlanEntitlements,
   PlanTier,
   Resolution,
@@ -272,3 +274,63 @@ export const FILLER_WORDS = new Set([
   "literally",
   "honestly",
 ]);
+
+export const DEFAULT_START_PADDING_MS = 120;
+export const DEFAULT_END_PADDING_MS = 200;
+
+export interface CutModePreset {
+  mode: CutMode;
+  label: string;
+  description: string;
+  silenceThresholdSec: number;
+  startPaddingMs: number;
+  endPaddingMs: number;
+  removeFillers: boolean;
+  removeRetakes: boolean;
+}
+
+export const CUT_MODE_PRESETS: Record<CutMode, CutModePreset> = {
+  conservative: {
+    mode: "conservative",
+    label: "Conservative",
+    description: "Long pauses only (>= 0.8s); keeps fillers and retakes.",
+    silenceThresholdSec: 0.8,
+    startPaddingMs: DEFAULT_START_PADDING_MS,
+    endPaddingMs: DEFAULT_END_PADDING_MS,
+    removeFillers: false,
+    removeRetakes: false,
+  },
+  balanced: {
+    mode: "balanced",
+    label: "Balanced",
+    description: "Pauses (>= 0.45s) and filler words; keeps retakes for review.",
+    silenceThresholdSec: 0.45,
+    startPaddingMs: DEFAULT_START_PADDING_MS,
+    endPaddingMs: DEFAULT_END_PADDING_MS,
+    removeFillers: true,
+    removeRetakes: false,
+  },
+  tight: {
+    mode: "tight",
+    label: "Tight",
+    description: "Pauses (>= 0.30s), fillers, and retakes (keeps last clean take).",
+    silenceThresholdSec: 0.3,
+    startPaddingMs: DEFAULT_START_PADDING_MS,
+    endPaddingMs: DEFAULT_END_PADDING_MS,
+    removeFillers: true,
+    removeRetakes: true,
+  },
+};
+
+export function getCutModeSettings(mode: CutMode): Partial<AutoCutSettings> {
+  const preset = CUT_MODE_PRESETS[mode];
+  return {
+    cutMode: preset.mode,
+    silenceThresholdSec: preset.silenceThresholdSec,
+    startPaddingMs: preset.startPaddingMs,
+    endPaddingMs: preset.endPaddingMs,
+    removeFillers: preset.removeFillers,
+    removeRetakes: preset.removeRetakes,
+  };
+}
+

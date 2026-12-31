@@ -80,9 +80,23 @@ export const AudioConfigSchema = z.object({
 });
 export type AudioConfig = z.infer<typeof AudioConfigSchema>;
 
+export const CutModeSchema = z.enum(["conservative", "balanced", "tight"]);
+export type CutMode = z.infer<typeof CutModeSchema>;
+
+export const BRollRangeSchema = z.object({
+  start: z.number(),
+  end: z.number(),
+  reason: z.enum(["scene_change", "visual_motion"]),
+});
+export type BRollRange = z.infer<typeof BRollRangeSchema>;
+
 export const AutoCutSettingsSchema = z.object({
+  cutMode: CutModeSchema.optional(),
   silenceThresholdSec: z.number().min(0.15).max(2.0).default(0.4),
   silencePaddingMs: z.number().min(40).max(300).default(110),
+  startPaddingMs: z.number().min(0).max(500).default(120).optional(),
+  endPaddingMs: z.number().min(0).max(500).default(200).optional(),
+  preserveBRoll: z.boolean().default(true).optional(),
   noiseDb: z.number().min(-55).max(-15).default(-32),
   removeFillers: z.boolean().default(true),
   removeRetakes: z.boolean().default(true),
@@ -105,6 +119,7 @@ export const TimelineStateSchema = z.object({
   segments: z.array(SegmentSchema),
   words: z.array(WordTokenSchema),
   silences: z.array(z.object({ start: z.number(), end: z.number() })).default([]),
+  bRollRanges: z.array(BRollRangeSchema).optional(),
   highlights: z.array(HighlightClipSchema).default([]),
   captionStyle: CaptionStyleConfigSchema,
   audio: AudioConfigSchema,
@@ -244,6 +259,8 @@ export interface PlanEntitlements {
 export interface AgentRunResult {
   actionSummary: string;
   replyText: string;
+  warning?: string;
+  removedWordPercent?: number;
   changedSegments: boolean;
   changedCaptions: boolean;
   changedExport: boolean;

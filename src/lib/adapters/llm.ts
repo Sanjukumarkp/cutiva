@@ -1,71 +1,221 @@
-import { CAPTION_PRESETS, FILLER_WORDS, computeOutputDuration } from "../presets";
+import {
+  CAPTION_PRESETS,
+  DEFAULT_END_PADDING_MS,
+  DEFAULT_START_PADDING_MS,
+  FILLER_WORDS,
+  computeOutputDuration,
+  getCutModeSettings,
+} from "../presets";
 import {
   AgentRunResult,
   AutoCutSettings,
+  CutMode,
   HighlightClip,
   Segment,
   TimelineState,
   WordToken,
 } from "../types";
 
+const REMOVAL_WARNING_THRESHOLD = 0.75;
+
 function norm(w: string): string {
   return w.toLowerCase().replace(/[^a-z0-9']/g, "");
 }
 
+function resolveAutoCutSettings(
+  base: AutoCutSettings,
+  overrides?: Partial<AutoCutSettings>
+): AutoCutSettings & {
+  startPaddingMs: number;
+  endPaddingMs: number;
+  preserveBRoll: boolean;
+} {
+  const modeDefaults = overrides?.cutMode
+    ? getCutModeSettings(overrides.cutMode)
+    : undefined;
+  const merged: AutoCutSettings = {
+    ...base,
+    ...modeDefaults,
+    ...overrides,
+  };
+  return {
+    ...merged,
+    startPaddingMs: merged.startPaddingMs ?? DEFAULT_START_PADDING_MS,
+    endPaddingMs: merged.endPaddingMs ?? DEFAULT_END_PADDING_MS,
+    preserveBRoll: merged.preserveBRoll ?? true,
+  };
+}
+
+function clampAndMergeIntervals(
+  intervals: Array<{ start: number; end: number }>,
+  duration: number
+): Array<{ start: number; end: number }> {
+  const clamped = intervals
+    .map((r) => ({
+      start: Math.max(0, Math.min(duration, Number(r.start.toFixed(3)))),
+      end: Math.max(0, Math.min(duration, Number(r.end.toFixed(3)))),
+    }))
+    .filter((r) => r.end > r.start)
+    .sort((a, b) => a.start - b.start || a.end - b.end);
+
+  const merged: Array<{ start: number; end: number }> = [];
+  for (const curr of clamped) {
+    const prev = merged[merged.length - 1];
+    if (prev && curr.start <= prev.end) {
+      prev.end = Math.max(prev.end, curr.end);
+    } else {
+      merged.push({ ...curr });
+    }
+  }
+  return merged;
+}
+
+function normalizeSegments(segments: Segment[], duration: number): Segment[] {
+  const sorted = segments
+    .map((seg) => ({
+      ...seg,
+      sourceStart: Math.max(0, Math.min(duration, Number(seg.sourceStart.toFixed(3)))),
+      sourceEnd: Math.max(0, Math.min(duration, Number(seg.sourceEnd.toFixed(3)))),
+    }))
+    .filter((seg) => seg.sourceEnd > seg.sourceStart)
+    .sort((a, b) => a.sourceStart - b.sourceStart || a.sourceEnd - b.sourceEnd);
+
+  const out: Segment[] = [];
+  for (const seg of sorted) {
+    const prev = out[out.length - 1];
+    if (prev && seg.sourceStart < prev.sourceEnd) {
+      const adjustedStart = Number(prev.sourceEnd.toFixed(3));
+      if (seg.sourceEnd > adjustedStart) {
+        out.push({ ...seg, sourceStart: adjustedStart });
+      }
+    } else {
+      out.push(seg);
+    }
+  }
+  return out;
+}
+
+function evaluateRemovalSafety(words: WordToken[]): {
+  removedWords: number;
+  totalWords: number;
+  removedWordPercent: number;
+  warning?: string;
+} {
+  const totalWords = words.length;
+  const removedWords = words.filter((w) => w.deleted).length;
+  const ratio = totalWords > 0 ? removedWords / totalWords : 0;
+  const removedWordPercent = Math.round(ratio * 100);
+  const warning =
+    ratio > REMOVAL_WARNING_THRESHOLD
+      ? `Warning: This edit would remove ${removedWordPercent}% of spoken words (${removedWords}/${totalWords}). Review the timeline or switch to Balanced/Conservative before rendering.`
+      : undefined;
+  return { removedWords, totalWords, removedWordPercent, warning };
+}
+
 /**
  * Splits a base range [0, duration] into enabled/disabled segments around dead-space silences
- * while keeping pre/post padding so spoken words never clip abruptly.
+ * while keeping asymmetric safety padding (-startPaddingMs before speech starts,
+ * +endPaddingMs after speech ends) and preserving silent B-roll windows when preserveBRoll is enabled.
  */
 export function applyDeadSpaceRemoval(
   timeline: TimelineState,
   settings?: Partial<AutoCutSettings>
-): { timeline: TimelineState; removedSec: number; cutCount: number } {
-  const autoCut = { ...timeline.autoCut, ...settings };
+): {
+  timeline: TimelineState;
+  removedSec: number;
+  cutCount: number;
+  keptBRollCount: number;
+  removedWordPercent: number;
+  warning?: string;
+} {
+  const autoCut = resolveAutoCutSettings(timeline.autoCut, settings);
   const threshold = autoCut.silenceThresholdSec;
-  const padSec = autoCut.silencePaddingMs / 1000;
+  const startPadSec = autoCut.startPaddingMs / 1000;
+  const endPadSec = autoCut.endPaddingMs / 1000;
   const dur = timeline.duration;
+  const bRollRanges = autoCut.preserveBRoll ? (timeline.bRollRanges ?? []) : [];
 
-  const candidateSilences = timeline.silences
-    .filter((s) => s.end - s.start >= threshold)
-    .map((s) => ({
-      start: Math.max(0, Number((s.start + padSec).toFixed(3))),
-      end: Math.min(dur, Number((s.end - padSec).toFixed(3))),
-    }))
-    .filter((s) => s.end - s.start >= 0.14)
-    .sort((a, b) => a.start - b.start);
+  const overlapsBRoll = (s: { start: number; end: number }) =>
+    bRollRanges.some((br) => s.start < br.end && s.end > br.start);
 
-  if (candidateSilences.length === 0) {
+  const qualifyingSilences = timeline.silences.filter(
+    (s) => s.end - s.start >= threshold
+  );
+
+  const preservedBRollSilences: Array<{ start: number; end: number }> = [];
+  const rawCuts: Array<{ start: number; end: number }> = [];
+
+  for (const s of qualifyingSilences) {
+    if (bRollRanges.length > 0 && overlapsBRoll(s)) {
+      preservedBRollSilences.push({
+        start: Math.max(0, Math.min(dur, Number(s.start.toFixed(3)))),
+        end: Math.max(0, Math.min(dur, Number(s.end.toFixed(3)))),
+      });
+      continue;
+    }
+    const start = s.start > 0 ? Math.min(dur, s.start + endPadSec) : 0;
+    const end = s.end < dur ? Math.max(0, s.end - startPadSec) : dur;
+    if (end - start >= 0.14) {
+      rawCuts.push({ start, end });
+    }
+  }
+
+  const keptBRollSpans = clampAndMergeIntervals(preservedBRollSilences, dur);
+  const candidateSilences = clampAndMergeIntervals(rawCuts, dur);
+  const keptBRollCount = keptBRollSpans.length;
+
+  if (candidateSilences.length === 0 && keptBRollSpans.length === 0) {
+    const safety = evaluateRemovalSafety(timeline.words);
     return {
       timeline: { ...timeline, autoCut },
       removedSec: 0,
       cutCount: 0,
+      keptBRollCount: 0,
+      removedWordPercent: safety.removedWordPercent,
+      warning: safety.warning,
     };
   }
+
+  const events = [
+    ...candidateSilences.map((s) => ({ ...s, kind: "cut" as const })),
+    ...keptBRollSpans.map((s) => ({ ...s, kind: "broll" as const })),
+  ].sort((a, b) => a.start - b.start || a.end - b.end);
 
   const segments: Segment[] = [];
   let cursor = 0;
   let removedSec = 0;
 
-  candidateSilences.forEach((s, idx) => {
-    if (s.start - cursor >= 0.08) {
+  events.forEach((ev, idx) => {
+    if (ev.start - cursor >= 0.08) {
       segments.push({
         id: `seg_keep_${idx}`,
         sourceStart: Number(cursor.toFixed(3)),
-        sourceEnd: Number(s.start.toFixed(3)),
+        sourceEnd: Number(ev.start.toFixed(3)),
         enabled: true,
         reason: "speech",
       });
     }
-    segments.push({
-      id: `seg_sil_${idx}`,
-      sourceStart: s.start,
-      sourceEnd: s.end,
-      enabled: false,
-      reason: "silence",
-      label: `Silence ${(s.end - s.start).toFixed(1)}s`,
-    });
-    removedSec += s.end - s.start;
-    cursor = s.end;
+    if (ev.kind === "broll") {
+      segments.push({
+        id: `seg_broll_${idx}`,
+        sourceStart: ev.start,
+        sourceEnd: ev.end,
+        enabled: true,
+        reason: "speech",
+        label: "B-roll preserved",
+      });
+    } else {
+      segments.push({
+        id: `seg_sil_${idx}`,
+        sourceStart: ev.start,
+        sourceEnd: ev.end,
+        enabled: false,
+        reason: "silence",
+        label: `Silence ${(ev.end - ev.start).toFixed(1)}s`,
+      });
+      removedSec += ev.end - ev.start;
+    }
+    cursor = Math.max(cursor, ev.end);
   });
 
   if (dur - cursor >= 0.08) {
@@ -78,23 +228,28 @@ export function applyDeadSpaceRemoval(
     });
   }
 
+  const normalizedSegments = normalizeSegments(segments, dur);
   const updatedWords = timeline.words.map((w) => {
     const mid = (w.start + w.end) / 2;
-    const inDisabled = segments.some(
+    const inDisabled = normalizedSegments.some(
       (s) => !s.enabled && mid >= s.sourceStart && mid < s.sourceEnd
     );
     return { ...w, deleted: inDisabled ? true : w.isRetake || w.isFiller ? w.deleted : false };
   });
+  const safety = evaluateRemovalSafety(updatedWords);
 
   return {
     timeline: {
       ...timeline,
       autoCut,
-      segments,
+      segments: normalizedSegments,
       words: updatedWords,
     },
     removedSec: Number(removedSec.toFixed(2)),
     cutCount: candidateSilences.length,
+    keptBRollCount,
+    removedWordPercent: safety.removedWordPercent,
+    warning: safety.warning,
   };
 }
 
@@ -143,22 +298,58 @@ function splitWordRangeOutOfSegments(
 
 /**
  * Flags filler words ("um", "uh", "like", etc.) and repeated-phrase retakes
- * (keeping the cleanest/last take), then softly disables those timeline ranges.
+ * (keeping the cleanest/last take), then softly disables those timeline ranges
+ * while preserving asymmetric speech padding (-startPaddingMs / +endPaddingMs).
  */
 export function applyAutoCut(
   timeline: TimelineState,
-  opts?: { removeFillers?: boolean; removeRetakes?: boolean }
-): { timeline: TimelineState; fillersCut: number; retakesCut: number } {
-  const removeFillers = opts?.removeFillers ?? timeline.autoCut.removeFillers;
-  const removeRetakes = opts?.removeRetakes ?? timeline.autoCut.removeRetakes;
+  opts?: {
+    cutMode?: CutMode;
+    removeFillers?: boolean;
+    removeRetakes?: boolean;
+    startPaddingMs?: number;
+    endPaddingMs?: number;
+    silenceThresholdSec?: number;
+    preserveBRoll?: boolean;
+  }
+): {
+  timeline: TimelineState;
+  fillersCut: number;
+  retakesCut: number;
+  keptBRollCount: number;
+  removedWordPercent: number;
+  warning?: string;
+} {
+  const autoCut = resolveAutoCutSettings(timeline.autoCut, opts);
+  const removeFillers = autoCut.removeFillers;
+  const removeRetakes = autoCut.removeRetakes;
+  const startPadSec = autoCut.startPaddingMs / 1000;
+  const endPadSec = autoCut.endPaddingMs / 1000;
+  const dur = timeline.duration;
 
-  let words: WordToken[] = timeline.words.map((w) => ({
+  // Apply asymmetric dead-space removal first if caller invoked applyAutoCut directly
+  let workingTimeline: TimelineState = { ...timeline, autoCut };
+  let keptBRollCount = workingTimeline.segments.filter(
+    (s) => s.label === "B-roll preserved"
+  ).length;
+  if (
+    timeline.silences.length > 0 &&
+    !timeline.segments.some(
+      (s) => s.reason === "silence" || s.label === "B-roll preserved"
+    )
+  ) {
+    const dsRes = applyDeadSpaceRemoval(workingTimeline, autoCut);
+    workingTimeline = dsRes.timeline;
+    keptBRollCount = dsRes.keptBRollCount;
+  }
+
+  let words: WordToken[] = workingTimeline.words.map((w) => ({
     ...w,
     isFiller: FILLER_WORDS.has(norm(w.text)),
     isRetake: false,
   }));
 
-  // Detect repeated 3-word phrases / false starts within an 8-second window (keep later take!)
+  // Detect repeated 3-word phrases / false starts within a 12-second window (keep later take!)
   if (removeRetakes) {
     for (let i = 0; i < words.length - 3; i++) {
       const trigram = `${norm(words[i].text)} ${norm(words[i + 1].text)} ${norm(words[i + 2].text)}`;
@@ -188,7 +379,31 @@ export function applyAutoCut(
     }
   }
 
-  let segments = [...timeline.segments];
+  const willKeep = (w: WordToken) =>
+    !w.deleted &&
+    !(removeRetakes && w.isRetake) &&
+    !(removeFillers && w.isFiller);
+
+  const clampCutWithSpeechPadding = (rawStart: number, rawEnd: number) => {
+    let prevKeptEnd: number | null = null;
+    let nextKeptStart: number | null = null;
+    for (const w of words) {
+      if (!willKeep(w)) continue;
+      if (w.end <= rawStart + 0.001) {
+        if (prevKeptEnd === null || w.end > prevKeptEnd) prevKeptEnd = w.end;
+      }
+      if (w.start >= rawEnd - 0.001) {
+        if (nextKeptStart === null || w.start < nextKeptStart) nextKeptStart = w.start;
+      }
+    }
+    const minStart = prevKeptEnd !== null ? Math.min(dur, prevKeptEnd + endPadSec) : 0;
+    const maxEnd = nextKeptStart !== null ? Math.max(0, nextKeptStart - startPadSec) : dur;
+    const cutStart = Math.max(0, Math.min(dur, Math.max(rawStart, minStart)));
+    const cutEnd = Math.max(0, Math.min(dur, Math.min(rawEnd, maxEnd)));
+    return { cutStart, cutEnd };
+  };
+
+  let segments = [...workingTimeline.segments];
   let fillersCut = 0;
   let retakesCut = 0;
 
@@ -203,7 +418,10 @@ export function applyAutoCut(
       while (idx < words.length && words[idx].isRetake) idx++;
       const rStart = words[startIdx].start;
       const rEnd = words[idx - 1].end;
-      segments = splitWordRangeOutOfSegments(segments, rStart, rEnd, "retake", "Retake");
+      const { cutStart, cutEnd } = clampCutWithSpeechPadding(rStart, rEnd);
+      if (cutEnd - cutStart >= 0.08) {
+        segments = splitWordRangeOutOfSegments(segments, cutStart, cutEnd, "retake", "Retake");
+      }
       for (let k = startIdx; k < idx; k++) {
         words[k] = { ...words[k], deleted: true };
       }
@@ -214,13 +432,16 @@ export function applyAutoCut(
   if (removeFillers) {
     words = words.map((w) => {
       if (w.isFiller && !w.deleted) {
-        segments = splitWordRangeOutOfSegments(
-          segments,
-          w.start,
-          w.end,
-          "filler",
-          `Filler: "${w.text}"`
-        );
+        const { cutStart, cutEnd } = clampCutWithSpeechPadding(w.start, w.end);
+        if (cutEnd - cutStart >= 0.08) {
+          segments = splitWordRangeOutOfSegments(
+            segments,
+            cutStart,
+            cutEnd,
+            "filler",
+            `Filler: "${w.text}"`
+          );
+        }
         fillersCut++;
         return { ...w, deleted: true };
       }
@@ -228,19 +449,21 @@ export function applyAutoCut(
     });
   }
 
+  const normalizedSegments = normalizeSegments(segments, dur);
+  const safety = evaluateRemovalSafety(words);
+
   return {
     timeline: {
-      ...timeline,
+      ...workingTimeline,
       words,
-      segments,
-      autoCut: {
-        ...timeline.autoCut,
-        removeFillers,
-        removeRetakes,
-      },
+      segments: normalizedSegments,
+      autoCut,
     },
     fillersCut,
     retakesCut,
+    keptBRollCount,
+    removedWordPercent: safety.removedWordPercent,
+    warning: safety.warning,
   };
 }
 
@@ -495,13 +718,27 @@ export async function runAgentCommand(
   if (command.type === "dead_space") {
     const res = applyDeadSpaceRemoval(timeline, command.autoCutSettings);
     const outDur = computeOutputDuration(res.timeline.segments);
+    const startPad = res.timeline.autoCut.startPaddingMs ?? DEFAULT_START_PADDING_MS;
+    const endPad = res.timeline.autoCut.endPaddingMs ?? DEFAULT_END_PADDING_MS;
+    const bRollNote =
+      res.keptBRollCount > 0
+        ? ` Kept ${res.keptBRollCount} silent B-roll segment${res.keptBRollCount > 1 ? "s" : ""}.`
+        : "";
+    const baseReply =
+      res.cutCount > 0
+        ? `Cut ${res.cutCount} dead-space pauses (threshold ${res.timeline.autoCut.silenceThresholdSec.toFixed(2)}s, -${startPad}ms/+${endPad}ms padding).${bRollNote} New runtime: ${outDur.toFixed(1)}s.`
+        : res.keptBRollCount > 0
+          ? `Kept ${res.keptBRollCount} silent B-roll segment${res.keptBRollCount > 1 ? "s" : ""}. No other dead-space pauses exceeded ${res.timeline.autoCut.silenceThresholdSec.toFixed(2)}s.`
+          : `No silences longer than ${res.timeline.autoCut.silenceThresholdSec.toFixed(2)}s were found. Try lowering the threshold slider.`;
     return {
-      actionSummary: `Removed ${res.cutCount} silent gaps (-${res.removedSec.toFixed(1)}s)`,
-      replyText:
-        res.cutCount > 0
-          ? `Cut ${res.cutCount} dead-space pauses (threshold ${res.timeline.autoCut.silenceThresholdSec.toFixed(2)}s, ${res.timeline.autoCut.silencePaddingMs}ms padding). New runtime: ${outDur.toFixed(1)}s.`
-          : `No silences longer than ${res.timeline.autoCut.silenceThresholdSec.toFixed(2)}s were found. Try lowering the threshold slider.`,
-      changedSegments: res.cutCount > 0,
+      actionSummary:
+        res.keptBRollCount > 0
+          ? `Removed ${res.cutCount} gaps (-${res.removedSec.toFixed(1)}s), kept ${res.keptBRollCount} B-roll`
+          : `Removed ${res.cutCount} silent gaps (-${res.removedSec.toFixed(1)}s)`,
+      replyText: res.warning ? `${baseReply} ${res.warning}` : baseReply,
+      warning: res.warning,
+      removedWordPercent: res.removedWordPercent,
+      changedSegments: res.cutCount > 0 || res.keptBRollCount > 0,
       changedCaptions: false,
       changedExport: false,
       timeline: res.timeline,
@@ -510,16 +747,23 @@ export async function runAgentCommand(
 
   if (command.type === "auto_cut") {
     const ds = applyDeadSpaceRemoval(timeline, command.autoCutSettings);
-    const ac = applyAutoCut(ds.timeline, {
-      removeFillers: command.autoCutSettings?.removeFillers,
-      removeRetakes: command.autoCutSettings?.removeRetakes,
-    });
+    const ac = applyAutoCut(ds.timeline, command.autoCutSettings);
     const hl = detectHighlights(ac.timeline);
     const finalTimeline = { ...ac.timeline, highlights: hl };
     const outDur = computeOutputDuration(finalTimeline.segments);
+    const bRollNote =
+      ds.keptBRollCount > 0
+        ? ` Kept ${ds.keptBRollCount} silent B-roll segment${ds.keptBRollCount > 1 ? "s" : ""}.`
+        : "";
+    const baseReply = `Tightened pacing to ${outDur.toFixed(1)}s — removed ${ds.cutCount} dead-space gaps, ${ac.retakesCut} retake phrase(s), and ${ac.fillersCut} filler word(s).${bRollNote} Refreshed ${hl.length} highlight clips.`;
     return {
-      actionSummary: `Auto-cut: ${ds.cutCount} pauses, ${ac.retakesCut} retakes, ${ac.fillersCut} fillers`,
-      replyText: `Tightened pacing to ${outDur.toFixed(1)}s — removed ${ds.cutCount} dead-space gaps, ${ac.retakesCut} retake phrase(s), and ${ac.fillersCut} filler word(s). Refreshed ${hl.length} highlight clips.`,
+      actionSummary:
+        ds.keptBRollCount > 0
+          ? `Auto-cut: ${ds.cutCount} pauses, ${ac.retakesCut} retakes, ${ac.fillersCut} fillers, kept ${ds.keptBRollCount} B-roll`
+          : `Auto-cut: ${ds.cutCount} pauses, ${ac.retakesCut} retakes, ${ac.fillersCut} fillers`,
+      replyText: ac.warning ? `${baseReply} ${ac.warning}` : baseReply,
+      warning: ac.warning,
+      removedWordPercent: ac.removedWordPercent,
       changedSegments: true,
       changedCaptions: false,
       changedExport: false,
@@ -555,9 +799,13 @@ export async function runAgentCommand(
       };
     }
     const applied = applyHighlightRange(timeline, clip);
+    const safety = evaluateRemovalSafety(applied.words);
+    const baseReply = `Trimmed the timeline to "${clip.title}" (${clip.start.toFixed(1)}s–${clip.end.toFixed(1)}s). You can restore the full clip anytime.`;
     return {
       actionSummary: `Isolated "${clip.title}" (${clip.duration}s)`,
-      replyText: `Trimmed the timeline to "${clip.title}" (${clip.start.toFixed(1)}s–${clip.end.toFixed(1)}s). You can restore the full clip anytime.`,
+      replyText: safety.warning ? `${baseReply} ${safety.warning}` : baseReply,
+      warning: safety.warning,
+      removedWordPercent: safety.removedWordPercent,
       changedSegments: true,
       changedCaptions: false,
       changedExport: false,
@@ -605,9 +853,13 @@ export async function runAgentCommand(
       const hl = detectHighlights(timeline);
       if (hl[0]) {
         const applied = applyHighlightRange({ ...timeline, highlights: hl }, hl[0]);
+        const safety = evaluateRemovalSafety(applied.words);
+        const baseReply = cloudPlan.reply ?? `Isolated "${hl[0].title}" as your main clip.`;
         return {
           actionSummary: `Isolated top hook (${hl[0].hookScore}/100)`,
-          replyText: cloudPlan.reply ?? `Isolated "${hl[0].title}" as your main clip.`,
+          replyText: safety.warning ? `${baseReply} ${safety.warning}` : baseReply,
+          warning: safety.warning,
+          removedWordPercent: safety.removedWordPercent,
           changedSegments: true,
           changedCaptions: false,
           changedExport: false,
@@ -624,37 +876,56 @@ export async function runAgentCommand(
     changedSegments = true;
     notes.push("Restored full source clip");
   } else {
-    if (
-      lower.includes("tight") ||
-      lower.includes("snapp") ||
-      lower.includes("dead") ||
-      lower.includes("silence") ||
-      lower.includes("pause") ||
-      lower.includes("fast") ||
-      lower.includes("punch")
-    ) {
-      const thresh = lower.includes("ultra") || lower.includes("super") ? 0.25 : 0.32;
-      const ds = applyDeadSpaceRemoval(next, {
-        silenceThresholdSec: thresh,
-        silencePaddingMs: 85,
-      });
-      next = ds.timeline;
-      changedSegments = true;
-      notes.push(`trimmed ${ds.cutCount} pauses (-${ds.removedSec.toFixed(1)}s)`);
-    }
+    const requestedMode: CutMode | undefined = lower.includes("conservative")
+      ? "conservative"
+      : lower.includes("balanced")
+        ? "balanced"
+        : lower.includes("tight")
+          ? "tight"
+          : undefined;
 
-    if (
-      lower.includes("retake") ||
-      lower.includes("filler") ||
-      lower.includes("auto") ||
-      lower.includes("um") ||
-      lower.includes("stumble") ||
-      lower.includes("clean")
-    ) {
-      const ac = applyAutoCut(next, { removeFillers: true, removeRetakes: true });
+    if (requestedMode) {
+      const modeSettings = getCutModeSettings(requestedMode);
+      const ds = applyDeadSpaceRemoval(next, modeSettings);
+      const ac = applyAutoCut(ds.timeline, modeSettings);
       next = ac.timeline;
       changedSegments = true;
-      notes.push(`cut ${ac.retakesCut} retakes & ${ac.fillersCut} fillers`);
+      notes.push(
+        `applied ${requestedMode} mode (${ds.cutCount} pauses, ${ac.retakesCut} retakes, ${ac.fillersCut} fillers)`
+      );
+    } else {
+      if (
+        lower.includes("snapp") ||
+        lower.includes("dead") ||
+        lower.includes("silence") ||
+        lower.includes("pause") ||
+        lower.includes("fast") ||
+        lower.includes("punch")
+      ) {
+        const thresh = lower.includes("ultra") || lower.includes("super") ? 0.25 : 0.3;
+        const ds = applyDeadSpaceRemoval(next, {
+          silenceThresholdSec: thresh,
+          startPaddingMs: DEFAULT_START_PADDING_MS,
+          endPaddingMs: DEFAULT_END_PADDING_MS,
+        });
+        next = ds.timeline;
+        changedSegments = true;
+        notes.push(`trimmed ${ds.cutCount} pauses (-${ds.removedSec.toFixed(1)}s)`);
+      }
+
+      if (
+        lower.includes("retake") ||
+        lower.includes("filler") ||
+        lower.includes("auto") ||
+        lower.includes("um") ||
+        lower.includes("stumble") ||
+        lower.includes("clean")
+      ) {
+        const ac = applyAutoCut(next, { removeFillers: true, removeRetakes: true });
+        next = ac.timeline;
+        changedSegments = true;
+        notes.push(`cut ${ac.retakesCut} retakes & ${ac.fillersCut} fillers`);
+      }
     }
 
     if (lower.includes("hook") || lower.includes("highlight") || lower.includes("best")) {
@@ -723,9 +994,13 @@ export async function runAgentCommand(
   }
 
   const outDur = computeOutputDuration(next.segments);
+  const safety = evaluateRemovalSafety(next.words);
+  const baseReply = `Done — ${notes.join(", ")}. Active timeline is now ${outDur.toFixed(1)}s.`;
   return {
     actionSummary: notes.join(" · "),
-    replyText: `Done — ${notes.join(", ")}. Active timeline is now ${outDur.toFixed(1)}s.`,
+    replyText: safety.warning ? `${baseReply} ${safety.warning}` : baseReply,
+    warning: safety.warning,
+    removedWordPercent: safety.removedWordPercent,
     changedSegments,
     changedCaptions,
     changedExport,
