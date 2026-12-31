@@ -90,6 +90,7 @@ try {
     [
       "src/lib/types.ts",
       "src/lib/presets.ts",
+      "src/lib/otio.ts",
       "src/lib/adapters/llm.ts",
       "--module",
       "commonjs",
@@ -107,6 +108,7 @@ try {
 
   const { getCutModeSettings, DEFAULT_START_PADDING_MS, DEFAULT_END_PADDING_MS } =
     require(path.join(tmpDir, "presets.js"));
+  const { buildOtioTimeline } = require(path.join(tmpDir, "otio.js"));
   const { applyAutoCut, applyDeadSpaceRemoval, runAgentCommand } = require(
     path.join(tmpDir, "adapters/llm.js")
   );
@@ -365,6 +367,66 @@ try {
   );
 
   console.log("PASS 5: Silent B-roll gap preserved when preserveBRoll=true and trimmed when false");
+
+  // 6. OpenTimelineIO (.otio) export verification
+  const otioMockProject = {
+    id: "proj_otio_test",
+    title: "Product Pour Demo",
+    originalFilename: "product-pour.mp4",
+    originalUrl: "/api/media/uploads/product-pour.mp4",
+    originalPath: "/app/data/media/uploads/product-pour.mp4",
+    timeline: {
+      ...bRollKept.timeline,
+      fps: 30,
+      segments: [
+        { id: "s1", sourceStart: 0.0, sourceEnd: 2.0, enabled: true, reason: "speech" },
+        { id: "s2", sourceStart: 2.0, sourceEnd: 4.5, enabled: true, reason: "speech", label: "B-roll preserved" },
+        { id: "s3", sourceStart: 4.5, sourceEnd: 6.0, enabled: false, reason: "silence", label: "Silence 1.5s" },
+        { id: "s4", sourceStart: 6.0, sourceEnd: 8.5, enabled: true, reason: "speech" },
+      ],
+    },
+  };
+
+  const otio = buildOtioTimeline(otioMockProject);
+  assert.equal(otio.OTIO_SCHEMA, "Timeline.1", "Expected Timeline.1 schema");
+  assert.equal(otio.tracks.OTIO_SCHEMA, "Stack.1", "Expected Stack.1 tracks container");
+  assert.equal(otio.tracks.children.length, 1, "Expected 1 primary Video track");
+
+  const videoTrack = otio.tracks.children[0];
+  assert.equal(videoTrack.OTIO_SCHEMA, "Track.1", "Expected Track.1 schema");
+  assert.equal(videoTrack.kind, "Video", "Expected primary track kind=Video");
+  assert.equal(videoTrack.children.length, 3, "Expected only the 3 enabled segments as OTIO clips");
+
+  for (const clip of videoTrack.children) {
+    assert.equal(clip.OTIO_SCHEMA, "Clip.2", "Expected Clip.2 schema");
+    assert.equal(clip.source_range.OTIO_SCHEMA, "TimeRange.1", "Expected TimeRange.1 source_range");
+    assert.equal(clip.source_range.start_time.OTIO_SCHEMA, "RationalTime.1");
+    assert.equal(clip.source_range.duration.OTIO_SCHEMA, "RationalTime.1");
+    assert.equal(clip.source_range.start_time.rate, 30);
+    assert.equal(clip.source_range.duration.rate, 30);
+    assert.ok(clip.source_range.duration.value > 0, "Expected strictly positive RationalTime duration");
+    assert.equal(
+      clip.media_references.DEFAULT_MEDIA.OTIO_SCHEMA,
+      "ExternalReference.1",
+      "Expected ExternalReference.1 media reference"
+    );
+    assert.equal(
+      clip.media_references.DEFAULT_MEDIA.target_url,
+      "/api/media/uploads/product-pour.mp4"
+    );
+  }
+
+  assert.ok(
+    videoTrack.children.some((c) => c.name === "B-roll preserved" && c.source_range.duration.value === 75),
+    "Expected 'B-roll preserved' clip (2.5s @ 30fps = 75 frames) to be retained on video track"
+  );
+  assert.equal(
+    otio.metadata.cutiva.excludedSegmentsCount,
+    1,
+    "Expected 1 disabled segment excluded from video track"
+  );
+
+  console.log("PASS 6: OpenTimelineIO Timeline.1 export valid, excludes disabled cuts, keeps B-roll");
   console.log("ALL CUT PLANNER TESTS PASSED!");
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
