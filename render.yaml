@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: cutiva-ai-video-editor
+    runtime: docker
+    plan: standard
+    healthCheckPath: /api/settings
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DEEPGRAM_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: R2_BUCKET_NAME
+        sync: false
+    disk:
+      name: cutiva-media
+      mountPath: /app/data
+      sizeGB: 20

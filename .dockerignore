@@ -1,0 +1,13 @@
+node_modules
+.next
+.git
+.gitignore
+data/media/uploads/*
+data/media/proxies/*
+data/media/audio/*
+data/media/thumbs/*
+data/media/exports/*
+data/tmp_seed
+.env
+.env.local
+*.log

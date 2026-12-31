@@ -1,0 +1,232 @@
+import fs from "fs/promises";
+import path from "path";
+import { AppSettings, BatchJob, ProjectRecord } from "./types";
+
+export const DATA_DIR = path.join(process.cwd(), "data");
+export const MEDIA_DIR = path.join(DATA_DIR, "media");
+export const UPLOADS_DIR = path.join(MEDIA_DIR, "uploads");
+export const PROXIES_DIR = path.join(MEDIA_DIR, "proxies");
+export const AUDIO_DIR = path.join(MEDIA_DIR, "audio");
+export const THUMBS_DIR = path.join(MEDIA_DIR, "thumbs");
+export const EXPORTS_DIR = path.join(MEDIA_DIR, "exports");
+
+const PROJECTS_FILE = path.join(DATA_DIR, "projects.json");
+const BATCHES_FILE = path.join(DATA_DIR, "batches.json");
+const SETTINGS_FILE = path.join(DATA_DIR, "settings.json");
+
+let writeChain: Promise<void> = Promise.resolve();
+
+function serializeWrite(fn: () => Promise<void>): Promise<void> {
+  const next = writeChain.then(fn, fn);
+  writeChain = next.catch(() => {});
+  return next;
+}
+
+export async function ensureDataDirs(): Promise<void> {
+  await Promise.all([
+    fs.mkdir(DATA_DIR, { recursive: true }),
+    fs.mkdir(UPLOADS_DIR, { recursive: true }),
+    fs.mkdir(PROXIES_DIR, { recursive: true }),
+    fs.mkdir(AUDIO_DIR, { recursive: true }),
+    fs.mkdir(THUMBS_DIR, { recursive: true }),
+    fs.mkdir(EXPORTS_DIR, { recursive: true }),
+  ]);
+}
+
+async function readJsonFile<T>(filePath: string, fallback: T): Promise<T> {
+  try {
+    const raw = await fs.readFile(filePath, "utf8");
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+async function writeJsonAtomic(filePath: string, data: unknown): Promise<void> {
+  await ensureDataDirs();
+  const tmp = `${filePath}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify(data, null, 2), "utf8");
+  await fs.rename(tmp, filePath);
+}
+
+export async function listProjects(): Promise<ProjectRecord[]> {
+  await ensureDataDirs();
+  const items = await readJsonFile<ProjectRecord[]>(PROJECTS_FILE, []);
+  return items.sort(
+    (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+  );
+}
+
+export async function getProject(id: string): Promise<ProjectRecord | null> {
+  const items = await listProjects();
+  return items.find((p) => p.id === id) ?? null;
+}
+
+export async function saveProject(project: ProjectRecord): Promise<ProjectRecord> {
+  const updated: ProjectRecord = {
+    ...project,
+    updatedAt: new Date().toISOString(),
+  };
+  await serializeWrite(async () => {
+    const items = await readJsonFile<ProjectRecord[]>(PROJECTS_FILE, []);
+    const idx = items.findIndex((p) => p.id === updated.id);
+    if (idx >= 0) {
+      items[idx] = updated;
+    } else {
+      items.push(updated);
+    }
+    await writeJsonAtomic(PROJECTS_FILE, items);
+  });
+  return updated;
+}
+
+export async function updateProject(
+  id: string,
+  updater: (current: ProjectRecord) => ProjectRecord
+): Promise<ProjectRecord | null> {
+  let result: ProjectRecord | null = null;
+  await serializeWrite(async () => {
+    const items = await readJsonFile<ProjectRecord[]>(PROJECTS_FILE, []);
+    const idx = items.findIndex((p) => p.id === id);
+    if (idx < 0) return;
+    const next = {
+      ...updater(items[idx]),
+      updatedAt: new Date().toISOString(),
+    };
+    items[idx] = next;
+    await writeJsonAtomic(PROJECTS_FILE, items);
+    result = next;
+  });
+  return result;
+}
+
+export async function deleteProject(id: string): Promise<boolean> {
+  let removed = false;
+  let target: ProjectRecord | undefined;
+  await serializeWrite(async () => {
+    const items = await readJsonFile<ProjectRecord[]>(PROJECTS_FILE, []);
+    target = items.find((p) => p.id === id);
+    if (!target) return;
+    removed = true;
+    await writeJsonAtomic(
+      PROJECTS_FILE,
+      items.filter((p) => p.id !== id)
+    );
+  });
+  if (target) {
+    const filesToDelete = [
+      target.originalPath,
+      target.proxyPath,
+      target.thumbnailPath,
+      target.wavPath,
+      ...target.exports.map((e) => path.join(EXPORTS_DIR, e.filename)),
+    ].filter(Boolean) as string[];
+    for (const file of filesToDelete) {
+      if (file.startsWith(MEDIA_DIR)) {
+        await fs.unlink(file).catch(() => {});
+      }
+    }
+  }
+  return removed;
+}
+
+export async function listBatches(): Promise<BatchJob[]> {
+  await ensureDataDirs();
+  const items = await readJsonFile<BatchJob[]>(BATCHES_FILE, []);
+  return items.sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
+}
+
+export async function getBatch(id: string): Promise<BatchJob | null> {
+  const items = await listBatches();
+  return items.find((b) => b.id === id) ?? null;
+}
+
+export async function saveBatch(batch: BatchJob): Promise<BatchJob> {
+  const updated: BatchJob = {
+    ...batch,
+    updatedAt: new Date().toISOString(),
+  };
+  await serializeWrite(async () => {
+    const items = await readJsonFile<BatchJob[]>(BATCHES_FILE, []);
+    const idx = items.findIndex((b) => b.id === updated.id);
+    if (idx >= 0) items[idx] = updated;
+    else items.push(updated);
+    await writeJsonAtomic(BATCHES_FILE, items);
+  });
+  return updated;
+}
+
+export async function updateBatch(
+  id: string,
+  updater: (current: BatchJob) => BatchJob
+): Promise<BatchJob | null> {
+  let result: BatchJob | null = null;
+  await serializeWrite(async () => {
+    const items = await readJsonFile<BatchJob[]>(BATCHES_FILE, []);
+    const idx = items.findIndex((b) => b.id === id);
+    if (idx < 0) return;
+    const next = {
+      ...updater(items[idx]),
+      updatedAt: new Date().toISOString(),
+    };
+    items[idx] = next;
+    await writeJsonAtomic(BATCHES_FILE, items);
+    result = next;
+  });
+  return result;
+}
+
+export async function getSettings(): Promise<AppSettings> {
+  await ensureDataDirs();
+  return readJsonFile<AppSettings>(SETTINGS_FILE, {
+    planTier: "pro",
+    defaultBrandPresetId: "ugc_snappy",
+  });
+}
+
+export async function saveSettings(
+  patch: Partial<AppSettings>
+): Promise<AppSettings> {
+  let next: AppSettings = {
+    planTier: "pro",
+    defaultBrandPresetId: "ugc_snappy",
+  };
+  await serializeWrite(async () => {
+    const current = await readJsonFile<AppSettings>(SETTINGS_FILE, next);
+    next = { ...current, ...patch };
+    await writeJsonAtomic(SETTINGS_FILE, next);
+  });
+  return next;
+}
+
+export function getAdapterStatus() {
+  return {
+    ffmpeg: true,
+    stt: process.env.DEEPGRAM_API_KEY
+      ? { active: "Deepgram Nova", mode: "cloud" as const }
+      : process.env.ASSEMBLYAI_API_KEY
+        ? { active: "AssemblyAI", mode: "cloud" as const }
+        : { active: "Local Silence + Script Align", mode: "local" as const },
+    llm: process.env.GEMINI_API_KEY
+      ? { active: "Gemini API", mode: "cloud" as const }
+      : process.env.OPENAI_API_KEY
+        ? { active: "OpenAI API", mode: "cloud" as const }
+        : { active: "Local UGC Rules Engine", mode: "local" as const },
+    storage: process.env.R2_BUCKET_NAME
+      ? { active: "Cloudflare R2", mode: "cloud" as const }
+      : { active: "Local Disk (data/media)", mode: "local" as const },
+    queue: process.env.REDIS_URL
+      ? { active: "Redis / BullMQ", mode: "cloud" as const }
+      : { active: "In-Process Worker (Max 2 parallel)", mode: "local" as const },
+    envStatus: {
+      DEEPGRAM_API_KEY: Boolean(process.env.DEEPGRAM_API_KEY),
+      ASSEMBLYAI_API_KEY: Boolean(process.env.ASSEMBLYAI_API_KEY),
+      GEMINI_API_KEY: Boolean(process.env.GEMINI_API_KEY),
+      OPENAI_API_KEY: Boolean(process.env.OPENAI_API_KEY),
+      R2_BUCKET_NAME: Boolean(process.env.R2_BUCKET_NAME),
+      REDIS_URL: Boolean(process.env.REDIS_URL),
+    },
+  };
+}

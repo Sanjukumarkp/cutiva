@@ -1,0 +1,19 @@
+services:
+  cutiva:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - HOSTNAME=0.0.0.0
+      # Optional cloud integrations:
+      # - DEEPGRAM_API_KEY=${DEEPGRAM_API_KEY}
+      # - GEMINI_API_KEY=${GEMINI_API_KEY}
+      # - R2_BUCKET_NAME=${R2_BUCKET_NAME}
+    volumes:
+      - cutiva_data:/app/data
+    restart: unless-stopped
+
+volumes:
+  cutiva_data:
