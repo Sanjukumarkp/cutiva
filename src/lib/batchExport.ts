@@ -78,6 +78,17 @@ function orderReadyItems(batch: BatchJob, projectOrder?: string[]) {
   });
 }
 
+const globalForExports = globalThis as typeof globalThis & {
+  __cutivaActiveBatchExports?: Set<string>;
+};
+const activeBatchExports =
+  globalForExports.__cutivaActiveBatchExports ??
+  (globalForExports.__cutivaActiveBatchExports = new Set<string>());
+
+export function isBatchExportActive(batchId: string): boolean {
+  return activeBatchExports.has(batchId);
+}
+
 /**
  * Exports a batch either by:
  * - "merge" (default): normalizing/trimming each ready clip in order and concatenating
@@ -85,6 +96,24 @@ function orderReadyItems(batch: BatchJob, projectOrder?: string[]) {
  * - "zip": rendering individual MP4s + SRTs and bundling them into a ZIP archive.
  */
 export async function runBatchExportInBackground(
+  batch: BatchJob,
+  opts: {
+    resolution: Resolution;
+    burnCaptions: boolean;
+    mode?: "merge" | "zip";
+    projectOrder?: string[];
+  }
+): Promise<void> {
+  if (activeBatchExports.has(batch.id)) return;
+  activeBatchExports.add(batch.id);
+  try {
+    await executeBatchExport(batch, opts);
+  } finally {
+    activeBatchExports.delete(batch.id);
+  }
+}
+
+async function executeBatchExport(
   batch: BatchJob,
   opts: {
     resolution: Resolution;
@@ -309,9 +338,8 @@ export async function runBatchExportInBackground(
     }
   };
 
-  await Promise.all(
-    Array.from({ length: Math.min(2, readyItems.length) }, () => worker())
-  );
+  // Render sequentially (1 FFmpeg process at a time) to avoid OOM kills on standard cloud containers
+  await worker();
 
   const renderedFiles = slots.filter((s): s is SlotResult => s !== null);
   if (renderedFiles.length === 0) {

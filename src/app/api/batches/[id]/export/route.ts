@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { runBatchExportInBackground } from "@/lib/batchExport";
+import { isBatchExportActive, runBatchExportInBackground } from "@/lib/batchExport";
 import { resolutionAllowed } from "@/lib/presets";
 import { getBatch, getSettings } from "@/lib/store";
 import { ResolutionSchema } from "@/lib/types";
@@ -44,7 +44,7 @@ export async function POST(
     );
   }
 
-  if (batch.exportStatus === "exporting") {
+  if (batch.exportStatus === "exporting" && isBatchExportActive(batch.id)) {
     return NextResponse.json({ batch, status: "already_exporting" });
   }
 

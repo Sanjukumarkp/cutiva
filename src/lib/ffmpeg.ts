@@ -437,16 +437,20 @@ export async function renderTimelineToMp4(opts: RenderOptions): Promise<{
     filterParts.push(`[acat]${audioPost.join(",")}[aout]`);
 
     const crf = opts.resolution === "4k" ? "20" : opts.resolution === "1080p" ? "21" : "23";
-    const preset = opts.resolution === "4k" ? "veryfast" : "fast";
+    const preset = "veryfast";
 
     await execFileAsync(
       "ffmpeg",
       [
         "-y",
+        "-threads",
+        "2",
         "-i",
         opts.sourcePath,
         "-filter_complex",
         filterParts.join(";"),
+        "-filter_complex_threads",
+        "1",
         "-map",
         "[vout]",
         "-map",
@@ -455,6 +459,8 @@ export async function renderTimelineToMp4(opts: RenderOptions): Promise<{
         "libx264",
         "-preset",
         preset,
+        "-threads",
+        "2",
         "-crf",
         crf,
         "-movflags",
@@ -539,6 +545,8 @@ export async function concatVideosToMp4(opts: ConcatOptions): Promise<{
         "libx264",
         "-preset",
         "veryfast",
+        "-threads",
+        "2",
         "-crf",
         crf,
         "-c:a",
