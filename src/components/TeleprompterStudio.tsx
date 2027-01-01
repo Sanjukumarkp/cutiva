@@ -210,69 +210,57 @@ export function TeleprompterStudio() {
 
   return (
     <div className="tele-layout">
-      <section className="tele-stage">
-        {recordedUrl ? (
-          <video src={recordedUrl} controls className="tele-video" />
-        ) : (
-          <video
-            ref={videoRef}
-            autoPlay
-            muted
-            playsInline
-            className={`tele-video${mirrored ? " mirrored" : ""}`}
-            style={{ opacity: cameraReady ? 1 : 0.15 }}
-          />
-        )}
+      <section className="tele-stage-col">
+        <div className="tele-stage">
+          {recordedUrl ? (
+            <video src={recordedUrl} controls playsInline className="tele-video" />
+          ) : (
+            <video
+              ref={videoRef}
+              autoPlay
+              muted
+              playsInline
+              className={`tele-video${mirrored ? " mirrored" : ""}`}
+              style={{ opacity: cameraReady ? 1 : 0.15 }}
+            />
+          )}
 
-        {!cameraReady && !recordedUrl && (
-          <div
-            style={{
-              position: "absolute",
-              bottom: 84,
-              left: "50%",
-              transform: "translateX(-50%)",
-              textAlign: "center",
-              maxWidth: 420,
-              padding: "16px 20px",
-              background: "rgba(19, 21, 26, 0.9)",
-              border: "1px solid var(--border-strong)",
-              borderRadius: 12,
-              zIndex: 8,
-            }}
-          >
-            <Camera size={24} color="var(--amber)" style={{ margin: "0 auto 8px" }} />
-            <div style={{ fontWeight: 600, marginBottom: 6 }}>
-              Enable Camera to Record
+          {!cameraReady && !recordedUrl && (
+            <div className="tele-permission-card">
+              <Camera size={24} color="var(--amber)" style={{ margin: "0 auto 8px" }} />
+              <div style={{ fontWeight: 600, marginBottom: 6 }}>
+                Enable Camera to Record
+              </div>
+              <p style={{ fontSize: 12.5, color: "var(--text-secondary)", marginBottom: 12 }}>
+                {cameraError ||
+                  "Your teleprompter script floats near the top lens so your eye line looks natural."}
+              </p>
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => void startCamera()}>
+                <Video size={14} />
+                Enable Camera &amp; Mic
+              </button>
             </div>
-            <p style={{ fontSize: 12.5, color: "var(--text-secondary)", marginBottom: 12 }}>
-              {cameraError ||
-                "Your teleprompter script floats near the top lens so your eye line looks natural."}
-            </p>
-            <button type="button" className="btn btn-primary btn-sm" onClick={() => void startCamera()}>
-              <Video size={14} />
-              Enable Camera &amp; Mic
-            </button>
-          </div>
-        )}
+          )}
 
-        {!recordedUrl && (
-          <div className="tele-overlay" aria-label="Teleprompter script overlay">
-            <div className="tele-focus-line" />
-            <div
-              ref={scrollRef}
-              className="tele-scroll-inner"
-              style={{ fontSize: `${fontSize}px` }}
-            >
-              {script.split(/\n+/).map((para, i) => (
-                <p key={i} style={{ marginBottom: 24 }}>
-                  {para}
-                </p>
-              ))}
+          {!recordedUrl && (cameraReady || scrolling) && (
+            <div className="tele-overlay" aria-label="Teleprompter script overlay">
+              <div className="tele-focus-line" />
+              <div
+                ref={scrollRef}
+                className="tele-scroll-inner"
+                style={{ fontSize: `${fontSize}px` }}
+              >
+                {script.split(/\n+/).map((para, i) => (
+                  <p key={i} style={{ marginBottom: 24 }}>
+                    {para}
+                  </p>
+                ))}
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {countdown !== null && <div className="tele-countdown">{countdown}</div>}
+          {countdown !== null && <div className="tele-countdown">{countdown}</div>}
+        </div>
 
         <div className="tele-controls-bar">
           {!recordedUrl ? (

@@ -378,12 +378,13 @@ export function BatchStudio() {
             />
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 140px", gap: 12 }}>
-            <div className="field">
+          <div className="batch-preset-row">
+            <div className="field" style={{ minWidth: 0 }}>
               <label htmlFor="batch-preset">Shared Brand Preset</label>
               <select
                 id="batch-preset"
                 className="select"
+                style={{ width: "100%", minWidth: 0 }}
                 value={presetId}
                 onChange={(e) => setPresetId(e.target.value)}
               >
@@ -394,11 +395,12 @@ export function BatchStudio() {
                 ))}
               </select>
             </div>
-            <div className="field">
+            <div className="field" style={{ minWidth: 0 }}>
               <label htmlFor="batch-res">Target Export</label>
               <select
                 id="batch-res"
                 className="select"
+                style={{ width: "100%", minWidth: 0 }}
                 value={targetRes}
                 onChange={(e) => setTargetRes(e.target.value as Resolution)}
               >
@@ -421,6 +423,7 @@ export function BatchStudio() {
             type="submit"
             className="btn btn-primary btn-lg"
             id="btn-submit-batch"
+            style={{ width: "100%", whiteSpace: "normal", textAlign: "center" }}
             disabled={submitting || files.length === 0}
           >
             {submitting ? (
@@ -609,14 +612,17 @@ export function BatchStudio() {
                               flexWrap: "wrap",
                             }}
                           >
-                            <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                            <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flex: 1 }}>
                               <span
                                 className="badge badge-neutral"
-                                style={{ fontFamily: "var(--font-mono)", fontSize: 10.5 }}
+                                style={{ fontFamily: "var(--font-mono)", fontSize: 10.5, flexShrink: 0 }}
                               >
                                 {idx + 1}
                               </span>
-                              <span style={{ fontWeight: 500, fontSize: 12.5 }}>
+                              <span
+                                className="clamp-2"
+                                style={{ fontWeight: 500, fontSize: 12.5, minWidth: 0, wordBreak: "break-word" }}
+                              >
                                 {item.title}
                               </span>
                             </div>

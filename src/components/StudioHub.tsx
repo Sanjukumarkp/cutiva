@@ -255,9 +255,15 @@ export function StudioHub() {
                   <div className="project-meta">
                     <span>{p.timeline.exportConfig.aspectRatio}</span>
                     <span>•</span>
-                    <span>{p.timeline.silences.length} pauses</span>
+                    <span>
+                      {p.timeline.silences.length} pause
+                      {p.timeline.silences.length === 1 ? "" : "s"}
+                    </span>
                     <span>•</span>
-                    <span>{p.timeline.highlights.length} hooks</span>
+                    <span>
+                      {p.timeline.highlights.length} hook
+                      {p.timeline.highlights.length === 1 ? "" : "s"}
+                    </span>
                     {exportCount > 0 && (
                       <>
                         <span>•</span>

@@ -874,7 +874,19 @@ export function VideoEditor({ projectId }: { projectId: string }) {
                       Run &ldquo;Refresh&rdquo; to score the best hook and CTA segments.
                     </p>
                   ) : (
-                    timeline.highlights.map((hl: HighlightClip) => (
+                    timeline.highlights.map((hl: HighlightClip) => {
+                      const safeStart = Math.max(
+                        0,
+                        Math.min(hl.start, Math.max(0, dur - 0.1))
+                      );
+                      const safeEnd = Math.max(
+                        safeStart,
+                        Math.min(hl.end, dur)
+                      );
+                      const safeDur = Number(
+                        Math.max(0.1, safeEnd - safeStart).toFixed(1)
+                      );
+                      return (
                       <div key={hl.id} className="highlight-card">
                         <div className="highlight-card-head">
                           <span style={{ fontWeight: 600, fontSize: 13 }}>{hl.title}</span>
@@ -884,14 +896,14 @@ export function VideoEditor({ projectId }: { projectId: string }) {
                           &ldquo;{hl.openingLine}&rdquo;
                         </p>
                         <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                          {formatTime(hl.start)} → {formatTime(hl.end)} ({hl.duration}s) ·{" "}
+                          {formatTime(safeStart)} → {formatTime(safeEnd)} ({safeDur}s) ·{" "}
                           {hl.reason}
                         </div>
                         <div style={{ display: "flex", gap: 6, marginTop: 2 }}>
                           <button
                             type="button"
                             className="btn btn-secondary btn-sm"
-                            onClick={() => seekTo(hl.start)}
+                            onClick={() => seekTo(safeStart)}
                           >
                             Jump
                           </button>
@@ -907,7 +919,8 @@ export function VideoEditor({ projectId }: { projectId: string }) {
                           </button>
                         </div>
                       </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
               </>

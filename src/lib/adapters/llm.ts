@@ -589,9 +589,15 @@ export function detectHighlights(timeline: TimelineState): HighlightClip[] {
       end = sentences[j].end;
       textParts.push(sentences[j].text);
     }
-    const start = Math.max(0, Number(first.start.toFixed(2)));
-    const clampedEnd = Math.min(duration, Number(Math.max(end, start + 2.5).toFixed(2)));
-    const key = `${Math.round(start)}-${Math.round(clampedEnd)}`;
+    if (duration <= 0) return;
+    const rawStart = Math.max(0, Number(first.start.toFixed(2)));
+    const start = Math.min(rawStart, Math.max(0, Number((duration - 0.1).toFixed(2))));
+    const clampedEnd = Math.min(
+      duration,
+      Number(Math.max(end, start + Math.min(2.5, duration - start)).toFixed(2))
+    );
+    if (clampedEnd <= start + 0.05) return;
+    const key = `${Math.round(start * 10)}-${Math.round(clampedEnd * 10)}`;
     if (seenKeys.has(key)) return;
     seenKeys.add(key);
 
@@ -616,7 +622,7 @@ export function detectHighlights(timeline: TimelineState): HighlightClip[] {
       title: win.label,
       start,
       end: clampedEnd,
-      duration: Number((clampedEnd - start).toFixed(1)),
+      duration: Number(Math.max(0.1, clampedEnd - start).toFixed(1)),
       hookScore,
       openingLine: first.text.slice(0, 96),
       reason,
