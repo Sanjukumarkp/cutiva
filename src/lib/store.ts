@@ -252,6 +252,9 @@ export function getAdapterStatus() {
       (process.env.R2_ENDPOINT || process.env.R2_ACCOUNT_ID)
         ? { active: "Cloudflare R2", mode: "cloud" as const }
         : { active: "Local Disk (data/media)", mode: "local" as const },
+    database: process.env.DATABASE_URL
+      ? { active: "PostgreSQL", mode: "cloud" as const }
+      : { active: "Local JSON (data/)", mode: "local" as const },
     queue: process.env.REDIS_URL
       ? { active: "Redis / BullMQ", mode: "cloud" as const }
       : { active: "In-Process Worker (Sequential)", mode: "local" as const },
@@ -267,6 +270,7 @@ export function getAdapterStatus() {
           process.env.R2_SECRET_ACCESS_KEY &&
           (process.env.R2_ENDPOINT || process.env.R2_ACCOUNT_ID)
       ),
+      DATABASE_URL: Boolean(process.env.DATABASE_URL),
       REDIS_URL: Boolean(process.env.REDIS_URL),
     },
   };
