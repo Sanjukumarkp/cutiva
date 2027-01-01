@@ -245,18 +245,28 @@ export function getAdapterStatus() {
       : process.env.OPENAI_API_KEY
         ? { active: "OpenAI API", mode: "cloud" as const }
         : { active: "Local UGC Rules Engine", mode: "local" as const },
-    storage: process.env.R2_BUCKET_NAME
-      ? { active: "Cloudflare R2", mode: "cloud" as const }
-      : { active: "Local Disk (data/media)", mode: "local" as const },
+    storage:
+      process.env.R2_BUCKET_NAME &&
+      process.env.R2_ACCESS_KEY_ID &&
+      process.env.R2_SECRET_ACCESS_KEY &&
+      (process.env.R2_ENDPOINT || process.env.R2_ACCOUNT_ID)
+        ? { active: "Cloudflare R2", mode: "cloud" as const }
+        : { active: "Local Disk (data/media)", mode: "local" as const },
     queue: process.env.REDIS_URL
       ? { active: "Redis / BullMQ", mode: "cloud" as const }
-      : { active: "In-Process Worker (Max 2 parallel)", mode: "local" as const },
+      : { active: "In-Process Worker (Sequential)", mode: "local" as const },
     envStatus: {
       DEEPGRAM_API_KEY: Boolean(process.env.DEEPGRAM_API_KEY),
       ASSEMBLYAI_API_KEY: Boolean(process.env.ASSEMBLYAI_API_KEY),
       GEMINI_API_KEY: Boolean(process.env.GEMINI_API_KEY),
       OPENAI_API_KEY: Boolean(process.env.OPENAI_API_KEY),
       R2_BUCKET_NAME: Boolean(process.env.R2_BUCKET_NAME),
+      R2_CONFIGURED: Boolean(
+        process.env.R2_BUCKET_NAME &&
+          process.env.R2_ACCESS_KEY_ID &&
+          process.env.R2_SECRET_ACCESS_KEY &&
+          (process.env.R2_ENDPOINT || process.env.R2_ACCOUNT_ID)
+      ),
       REDIS_URL: Boolean(process.env.REDIS_URL),
     },
   };
