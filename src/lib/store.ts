@@ -236,12 +236,12 @@ export function getAdapterStatus() {
   return {
     ffmpeg: true,
     stt: process.env.DEEPGRAM_API_KEY
-      ? { active: "Deepgram Nova", mode: "cloud" as const }
+      ? { active: `Deepgram ${(process.env.DEEPGRAM_MODEL || "nova-3").toUpperCase()}`, mode: "cloud" as const }
       : process.env.ASSEMBLYAI_API_KEY
         ? { active: "AssemblyAI", mode: "cloud" as const }
         : { active: "Local Silence + Script Align", mode: "local" as const },
     llm: process.env.GEMINI_API_KEY
-      ? { active: "Gemini API", mode: "cloud" as const }
+      ? { active: `Gemini (${process.env.GEMINI_MODEL || "gemini-3.5-flash-lite"})`, mode: "cloud" as const }
       : process.env.OPENAI_API_KEY
         ? { active: "OpenAI API", mode: "cloud" as const }
         : { active: "Local UGC Rules Engine", mode: "local" as const },

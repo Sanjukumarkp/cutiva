@@ -49,9 +49,21 @@ async function transcribeWithDeepgram(
   const apiKey = process.env.DEEPGRAM_API_KEY;
   if (!apiKey) return null;
 
+  const model = (process.env.DEEPGRAM_MODEL || "nova-3").trim();
+  const language = (process.env.DEEPGRAM_LANGUAGE || "multi").trim();
+  const params = new URLSearchParams({
+    model,
+    smart_format: "true",
+    filler_words: "true",
+    punctuate: "true",
+  });
+  if (language) {
+    params.set("language", language);
+  }
+
   const audio = await fs.readFile(wavPath);
   const res = await fetch(
-    "https://api.deepgram.com/v1/listen?model=nova-2&smart_format=true&filler_words=true&punctuate=true",
+    `https://api.deepgram.com/v1/listen?${params.toString()}`,
     {
       method: "POST",
       headers: {
@@ -59,10 +71,12 @@ async function transcribeWithDeepgram(
         "Content-Type": "audio/wav",
       },
       body: audio,
+      signal: AbortSignal.timeout(45_000),
     }
   );
   if (!res.ok) {
-    throw new Error(`Deepgram API error: ${res.status}`);
+    const snippet = await res.text().catch(() => "");
+    throw new Error(`Deepgram API error: ${res.status}${snippet ? ` (${snippet.slice(0, 120)})` : ""}`);
   }
   const data = (await res.json()) as {
     results?: {
@@ -97,7 +111,7 @@ async function transcribeWithDeepgram(
     };
   });
   return {
-    provider: "deepgram-nova-2",
+    provider: `deepgram-${model}`,
     words,
     transcriptText: alt?.transcript ?? words.map((w) => w.text).join(" "),
   };

@@ -677,14 +677,27 @@ export function restoreAllSegments(timeline: TimelineState): TimelineState {
   };
 }
 
+const VALID_GEMINI_ACTIONS = new Set([
+  "dead_space",
+  "auto_cut",
+  "find_highlights",
+  "restore_all",
+  "style_captions",
+  "keep_hook",
+]);
+const VALID_CUT_MODES = new Set<CutMode>(["conservative", "balanced", "tight"]);
+
 /**
  * Optional Gemini cloud command interpreter when GEMINI_API_KEY is configured.
+ * Uses gemini-3.5-flash-lite (replacement for deprecated gemini-2.5-flash)
+ * with x-goog-api-key header auth.
  */
 async function tryGeminiAgentAction(
   prompt: string,
   timeline: TimelineState
 ): Promise<{
   action: "dead_space" | "auto_cut" | "find_highlights" | "restore_all" | "style_captions" | "keep_hook";
+  cutMode?: CutMode;
   silenceThresholdSec?: number;
   captionPresetId?: string;
   reply?: string;
@@ -692,30 +705,71 @@ async function tryGeminiAgentAction(
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return null;
 
-  const sysPrompt = `You are a UGC video editor agent. Map the user's editing request to ONE JSON action:
-{"action":"dead_space"|"auto_cut"|"find_highlights"|"restore_all"|"style_captions"|"keep_hook","silenceThresholdSec":number|null,"captionPresetId":"ugc_bold_amber"|"clean_pill"|"affiliate_punch"|"minimal_white"|null,"reply":"short 1-sentence confirmation"}
-Current duration: ${timeline.duration.toFixed(1)}s. Output JSON only.`;
+  const model = (process.env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim();
+  const transcriptPreview = timeline.words
+    .filter((w) => !w.deleted)
+    .map((w) => w.text)
+    .join(" ")
+    .slice(0, 1200);
 
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ role: "user", parts: [{ text: `${sysPrompt}\nRequest: ${prompt}` }] }],
-        generationConfig: { responseMimeType: "application/json" },
-      }),
-    }
-  );
-  if (!res.ok) return null;
-  const data = (await res.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-  };
-  const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!text) return null;
+  const sysPrompt = `You are Cutiva's UGC video editor agent. Map the creator's editing request to ONE JSON action:
+{"action":"dead_space"|"auto_cut"|"find_highlights"|"restore_all"|"style_captions"|"keep_hook","cutMode":"conservative"|"balanced"|"tight"|null,"silenceThresholdSec":number|null,"captionPresetId":"ugc_bold_amber"|"clean_pill"|"affiliate_punch"|"minimal_white"|null,"reply":"short 1-sentence confirmation"}
+Context: duration=${timeline.duration.toFixed(1)}s, pauses=${timeline.silences.length}, currentCutMode=${timeline.autoCut.cutMode ?? "balanced"}, bRollRanges=${timeline.bRollRanges?.length ?? 0}.
+${transcriptPreview ? `Transcript excerpt: "${transcriptPreview}"` : "No speech transcript available."}
+Output JSON only.`;
+
   try {
-    return JSON.parse(text);
-  } catch {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: `${sysPrompt}\nRequest: ${prompt}` }] }],
+          generationConfig: { responseMimeType: "application/json" },
+        }),
+        signal: AbortSignal.timeout(15_000),
+      }
+    );
+    if (!res.ok) {
+      console.warn(`Gemini API fallback triggered: HTTP ${res.status}`);
+      return null;
+    }
+    const data = (await res.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!text) return null;
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    if (typeof parsed.action !== "string" || !VALID_GEMINI_ACTIONS.has(parsed.action)) {
+      return null;
+    }
+    const cutMode =
+      typeof parsed.cutMode === "string" && VALID_CUT_MODES.has(parsed.cutMode as CutMode)
+        ? (parsed.cutMode as CutMode)
+        : undefined;
+    const silenceThresholdSec =
+      typeof parsed.silenceThresholdSec === "number" &&
+      parsed.silenceThresholdSec >= 0.2 &&
+      parsed.silenceThresholdSec <= 1.2
+        ? parsed.silenceThresholdSec
+        : undefined;
+    const captionPresetId =
+      typeof parsed.captionPresetId === "string" ? parsed.captionPresetId : undefined;
+    const reply = typeof parsed.reply === "string" ? parsed.reply : undefined;
+
+    return {
+      action: parsed.action as "dead_space" | "auto_cut" | "find_highlights" | "restore_all" | "style_captions" | "keep_hook",
+      cutMode,
+      silenceThresholdSec,
+      captionPresetId,
+      reply,
+    };
+  } catch (err) {
+    console.warn("Gemini request failed, using local rules engine:", err);
     return null;
   }
 }
@@ -860,15 +914,28 @@ export async function runAgentCommand(
       return runAgentCommand(timeline, { type: "restore_all" });
     }
     if (cloudPlan.action === "dead_space") {
+      const overrides: Partial<AutoCutSettings> = {
+        ...(cloudPlan.cutMode ? { cutMode: cloudPlan.cutMode } : {}),
+        ...(cloudPlan.silenceThresholdSec
+          ? { silenceThresholdSec: cloudPlan.silenceThresholdSec }
+          : {}),
+      };
       return runAgentCommand(timeline, {
         type: "dead_space",
-        autoCutSettings: cloudPlan.silenceThresholdSec
-          ? { silenceThresholdSec: cloudPlan.silenceThresholdSec }
-          : undefined,
+        autoCutSettings: Object.keys(overrides).length > 0 ? overrides : undefined,
       });
     }
     if (cloudPlan.action === "auto_cut") {
-      return runAgentCommand(timeline, { type: "auto_cut" });
+      const overrides: Partial<AutoCutSettings> = {
+        ...(cloudPlan.cutMode ? { cutMode: cloudPlan.cutMode } : {}),
+        ...(cloudPlan.silenceThresholdSec
+          ? { silenceThresholdSec: cloudPlan.silenceThresholdSec }
+          : {}),
+      };
+      return runAgentCommand(timeline, {
+        type: "auto_cut",
+        autoCutSettings: Object.keys(overrides).length > 0 ? overrides : undefined,
+      });
     }
     if (cloudPlan.action === "find_highlights") {
       return runAgentCommand(timeline, { type: "find_highlights" });
