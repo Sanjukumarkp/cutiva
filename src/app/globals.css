@@ -1,37 +1,35 @@
 :root {
-  --bg-app: #f9fafb;
-  --bg-panel: #ffffff;
-  --bg-elevated: #f3f4f6;
-  --bg-hover: #e5e7eb;
-  --bg-input: #f9fafb;
+  --bg-app: #0c0d10;
+  --bg-panel: #13151a;
+  --bg-elevated: #1a1d24;
+  --bg-hover: #22262f;
+  --bg-input: #0f1115;
 
-  --stage-bg: #0e1015;
+  --border: #252932;
+  --border-strong: #353b47;
 
-  --border: #e5e7eb;
-  --border-strong: #d1d5db;
+  --text: #f3f2ee;
+  --text-secondary: #b4b8c2;
+  --text-muted: #7a808d;
 
-  --text: #111827;
-  --text-secondary: #4b5563;
-  --text-muted: #6b7280;
+  --amber: #f59e0b;
+  --amber-soft: rgba(245, 158, 11, 0.14);
+  --amber-hover: #fbbf24;
 
-  --amber: #d97706;
-  --amber-soft: #fef3c7;
-  --amber-hover: #b45309;
+  --emerald: #10b981;
+  --emerald-soft: rgba(16, 185, 129, 0.14);
 
-  --emerald: #059669;
-  --emerald-soft: #d1fae5;
+  --coral: #ef4444;
+  --coral-soft: rgba(239, 68, 68, 0.14);
 
-  --coral: #dc2626;
-  --coral-soft: #fee2e2;
-
-  --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 16px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
   --radius-full: 999px;
 
   --font-sans: var(--font-inter), -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, monospace;
-  --nav-h: 52px;
+  --nav-h: 56px;
 }
 
 *,
@@ -89,20 +87,20 @@ button:disabled {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #d1d5db;
+  background: #2b303a;
   border-radius: 4px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #9ca3af;
+  background: #3d4452;
 }
 
-/* Top Navigation (Hybrid 2027 Crisp White Bar) */
+/* Top Navigation */
 .studio-nav {
   height: var(--nav-h);
   position: sticky;
   top: 0;
   z-index: 40;
-  background: rgba(255, 255, 255, 0.94);
+  background: rgba(12, 13, 16, 0.92);
   backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--border);
   display: flex;
@@ -124,9 +122,9 @@ button:disabled {
 .studio-brand-mark {
   width: 28px;
   height: 28px;
-  border-radius: 8px;
-  background: #111827;
-  color: #ffffff;
+  border-radius: 7px;
+  background: var(--amber);
+  color: #111;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -159,8 +157,7 @@ button:disabled {
 .nav-link.active {
   background: var(--bg-elevated);
   color: var(--text);
-  font-weight: 600;
-  box-shadow: inset 0 0 0 1px var(--border);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
 .studio-nav-right {
@@ -173,17 +170,17 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 11px;
+  padding: 5px 10px;
   border-radius: var(--radius-full);
   font-size: 12px;
   font-weight: 600;
   background: var(--amber-soft);
   color: var(--amber);
-  border: 1px solid rgba(217, 119, 6, 0.25);
+  border: 1px solid rgba(245, 158, 11, 0.28);
   transition: background 0.15s ease;
 }
 .plan-chip:hover {
-  background: #fde68a;
+  background: rgba(245, 158, 11, 0.22);
 }
 
 /* Shared Buttons & Controls */
@@ -206,20 +203,20 @@ button:disabled {
 }
 
 .btn-primary {
-  background: #111827;
-  color: #ffffff;
+  background: var(--amber);
+  color: #111215;
 }
 .btn-primary:hover:not(:disabled) {
-  background: #1f2937;
+  background: var(--amber-hover);
 }
 
 .btn-secondary {
-  background: #ffffff;
+  background: var(--bg-elevated);
   color: var(--text);
   border: 1px solid var(--border-strong);
 }
 .btn-secondary:hover:not(:disabled) {
-  background: var(--bg-elevated);
+  background: var(--bg-hover);
 }
 
 .btn-ghost {
@@ -234,11 +231,11 @@ button:disabled {
 
 .btn-danger {
   background: var(--coral-soft);
-  color: #b91c1c;
-  border: 1px solid rgba(220, 38, 38, 0.25);
+  color: #fca5a5;
+  border: 1px solid rgba(239, 68, 68, 0.3);
 }
 .btn-danger:hover:not(:disabled) {
-  background: #fecaca;
+  background: rgba(239, 68, 68, 0.24);
 }
 
 .btn-sm {
@@ -1718,9 +1715,9 @@ input[type="range"] {
     z-index: 60;
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    background: rgba(255, 255, 255, 0.96);
+    background: rgba(19, 21, 26, 0.96);
     backdrop-filter: blur(12px);
-    border-top: 1px solid var(--border);
+    border-top: 1px solid var(--border-strong);
     padding-bottom: env(safe-area-inset-bottom, 0px);
   }
   .mobile-global-tab {
@@ -1736,8 +1733,8 @@ input[type="range"] {
     transition: color 0.12s ease, background 0.12s ease;
   }
   .mobile-global-tab.active {
-    color: #111827;
-    background: rgba(217, 119, 6, 0.08);
+    color: var(--amber);
+    background: rgba(245, 158, 11, 0.08);
   }
 
   /* Touch targets >= 44px on mobile */
