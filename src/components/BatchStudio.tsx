@@ -132,17 +132,13 @@ export function BatchStudio() {
   };
 
   return (
-    <div className="page-container batch-single-wrap">
+    <div className="page-container batch-studio-wrap">
       <div className="hub-header compact-header">
         <div className="min-w-0">
           <h1 className="hub-title">Batch Merge</h1>
-          <div className="chip-row">
-            <span className="badge badge-amber">
-              <Layers size={12} />
-              Up to {maxAllowed} clips
-            </span>
-            <span className="badge badge-neutral">1 final MP4</span>
-          </div>
+          <p className="hub-subtitle">
+            Stitch up to {maxAllowed} clips into one polished MP4.
+          </p>
         </div>
         <button
           type="button"
@@ -156,96 +152,196 @@ export function BatchStudio() {
         </button>
       </div>
 
-      <form className="panel-card" onSubmit={handleSubmit}>
-        <div
-          className={`dropzone batch-dropzone${dragging ? " dragging" : ""}`}
-          onClick={() => inputRef.current?.click()}
-          onDragOver={(e) => {
-            e.preventDefault();
-            setDragging(true);
-          }}
-          onDragLeave={() => setDragging(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setDragging(false);
-            addFiles(e.dataTransfer.files);
-          }}
-        >
-          <Upload size={26} className="dropzone-icon" />
-          <div className="dropzone-title">
-            Tap to add clips ({files.length}/10)
+      <form className="batch-grid" onSubmit={handleSubmit}>
+        {/* Left: Sequence Stage */}
+        <section className="panel-card batch-stage-card">
+          <div className="batch-card-head">
+            <span className="batch-card-label">
+              <Layers size={14} />
+              Clip Sequence
+            </span>
+            <span className="badge badge-neutral mono-badge">
+              {files.length} / {maxAllowed}
+            </span>
           </div>
-          <div className="dropzone-sub">MP4, MOV, or WebM</div>
-          <input
-            ref={inputRef}
-            type="file"
-            multiple
-            accept="video/*"
-            hidden
-            onChange={(e) => addFiles(e.target.files)}
-          />
-        </div>
 
-        {files.length > 0 && (
-          <div className="table-list">
-            {files.map((f, idx) => (
-              <div key={`${f.name}-${idx}`} className="list-row">
-                <div className="row-lead min-w-0">
-                  <span className="badge badge-neutral mono-badge">
-                    #{idx + 1}
-                  </span>
-                  <div className="min-w-0">
-                    <div className="clamp-2 row-title">{f.name}</div>
-                    <div className="row-meta">
-                      {(f.size / (1024 * 1024)).toFixed(1)} MB
+          <div
+            className={`dropzone batch-dropzone${dragging ? " dragging" : ""}`}
+            onClick={() => inputRef.current?.click()}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragging(true);
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragging(false);
+              addFiles(e.dataTransfer.files);
+            }}
+          >
+            <div className="dropzone-icon-ring">
+              <Upload size={22} />
+            </div>
+            <div className="dropzone-title">
+              {files.length === 0
+                ? "Drop or tap to add clips"
+                : `Add more clips (${files.length}/${maxAllowed})`}
+            </div>
+            <div className="dropzone-sub">MP4, MOV, or WebM · Reorder below</div>
+            <input
+              ref={inputRef}
+              type="file"
+              multiple
+              accept="video/*"
+              hidden
+              onChange={(e) => addFiles(e.target.files)}
+            />
+          </div>
+
+          {files.length > 0 && (
+            <div className="sequence-list">
+              {files.map((f, idx) => (
+                <div key={`${f.name}-${idx}`} className="sequence-row">
+                  <div className="row-lead min-w-0">
+                    <span className="sequence-index">
+                      {String(idx + 1).padStart(2, "0")}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="clamp-2 row-title">{f.name}</div>
+                      <div className="row-meta">
+                        {(f.size / (1024 * 1024)).toFixed(1)} MB
+                      </div>
                     </div>
                   </div>
+                  <div className="row-actions">
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-icon touch-icon"
+                      aria-label={`Move ${f.name} up`}
+                      disabled={idx === 0}
+                      onClick={() => moveQueuedFile(idx, -1)}
+                    >
+                      <ArrowUp size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-icon touch-icon"
+                      aria-label={`Move ${f.name} down`}
+                      disabled={idx === files.length - 1}
+                      onClick={() => moveQueuedFile(idx, 1)}
+                    >
+                      <ArrowDown size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-icon touch-icon"
+                      aria-label={`Remove ${f.name}`}
+                      onClick={() => setFiles((prev) => prev.filter((_, i) => i !== idx))}
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  </div>
                 </div>
-                <div className="row-actions">
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-icon touch-icon"
-                    aria-label={`Move ${f.name} up`}
-                    disabled={idx === 0}
-                    onClick={() => moveQueuedFile(idx, -1)}
-                  >
-                    <ArrowUp size={15} />
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-icon touch-icon"
-                    aria-label={`Move ${f.name} down`}
-                    disabled={idx === files.length - 1}
-                    onClick={() => moveQueuedFile(idx, 1)}
-                  >
-                    <ArrowDown size={15} />
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-icon touch-icon"
-                    aria-label={`Remove ${f.name}`}
-                    onClick={() => setFiles((prev) => prev.filter((_, i) => i !== idx))}
-                  >
-                    <Trash2 size={15} />
-                  </button>
-                </div>
-              </div>
-            ))}
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Right: Output Inspector */}
+        <aside className="panel-card batch-inspector">
+          <div className="batch-card-head">
+            <span className="batch-card-label">
+              <Film size={14} />
+              Output Settings
+            </span>
           </div>
-        )}
 
-        <div className="field min-w-0">
-          <label htmlFor="batch-name">Title (optional)</label>
-          <input
-            id="batch-name"
-            className="input touch-input"
-            value={batchName}
-            onChange={(e) => setBatchName(e.target.value)}
-            placeholder="e.g., Product Montage"
-          />
-        </div>
+          <div className="field min-w-0">
+            <label htmlFor="batch-name">Title (optional)</label>
+            <input
+              id="batch-name"
+              className="input touch-input"
+              value={batchName}
+              onChange={(e) => setBatchName(e.target.value)}
+              placeholder="e.g., Product Montage"
+            />
+          </div>
 
-        <div className="batch-preset-row">
+          <div className="field min-w-0">
+            <label>Aspect Ratio</label>
+            <div className="aspect-picker" role="group" aria-label="Aspect Ratio">
+              {(
+                [
+                  { id: "9:16", label: "9:16", sub: "Reels", w: 12, h: 20 },
+                  { id: "1:1", label: "1:1", sub: "Square", w: 16, h: 16 },
+                  { id: "16:9", label: "16:9", sub: "Wide", w: 22, h: 12 },
+                ] as const
+              ).map((opt) => {
+                const active = aspectRatio === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`aspect-option touch-btn${active ? " active" : ""}`}
+                    onClick={() => setAspectRatio(opt.id)}
+                    aria-pressed={active}
+                  >
+                    <span
+                      className="aspect-frame-glyph"
+                      style={{ width: opt.w, height: opt.h }}
+                    />
+                    <span className="aspect-opt-label">{opt.label}</span>
+                    <span className="aspect-opt-sub">{opt.sub}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="field min-w-0">
+            <label>Transition</label>
+            <div className="pill-segmented" role="group" aria-label="Transition">
+              <button
+                type="button"
+                className={`pill-seg-btn touch-btn${transition === "cut" ? " active" : ""}`}
+                onClick={() => setTransition("cut")}
+                aria-pressed={transition === "cut"}
+              >
+                Cut · Instant
+              </button>
+              <button
+                type="button"
+                className={`pill-seg-btn touch-btn${transition === "fade" ? " active" : ""}`}
+                onClick={() => setTransition("fade")}
+                aria-pressed={transition === "fade"}
+              >
+                Fade · 0.25s
+              </button>
+            </div>
+          </div>
+
+          <div className="field min-w-0">
+            <label>Resolution</label>
+            <div className="pill-segmented cols-3" role="group" aria-label="Resolution">
+              {(["720p", "1080p", "4k"] as Resolution[]).map((res) => {
+                const locked = res === "4k" && planTier !== "pro";
+                const active = targetRes === res;
+                return (
+                  <button
+                    key={res}
+                    type="button"
+                    className={`pill-seg-btn touch-btn${active ? " active" : ""}`}
+                    disabled={locked}
+                    onClick={() => setTargetRes(res)}
+                    aria-pressed={active}
+                  >
+                    {res === "4k" ? (locked ? "4K Pro" : "4K") : res}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <div className="field min-w-0">
             <label htmlFor="batch-preset">Brand Preset</label>
             <select
@@ -261,94 +357,55 @@ export function BatchStudio() {
               ))}
             </select>
           </div>
-          <div className="field min-w-0">
-            <label htmlFor="batch-res">Export</label>
-            <select
-              id="batch-res"
-              className="select touch-input"
-              value={targetRes}
-              onChange={(e) => setTargetRes(e.target.value as Resolution)}
-            >
-              <option value="720p">720p</option>
-              <option value="1080p">1080p HD</option>
-              <option value="4k" disabled={planTier !== "pro"}>
-                4K {planTier !== "pro" ? "(Pro)" : "UHD"}
-              </option>
-            </select>
-          </div>
-        </div>
 
-        <div className="batch-preset-row">
-          <div className="field min-w-0">
-            <label htmlFor="batch-aspect">Aspect Ratio</label>
-            <select
-              id="batch-aspect"
-              className="select touch-input"
-              value={aspectRatio}
-              onChange={(e) => setAspectRatio(e.target.value as AspectRatio)}
-            >
-              <option value="9:16">9:16 Vertical (Reels/Shorts)</option>
-              <option value="1:1">1:1 Square</option>
-              <option value="16:9">16:9 Landscape</option>
-            </select>
-          </div>
-          <div className="field min-w-0">
-            <label htmlFor="batch-transition">Transition</label>
-            <select
-              id="batch-transition"
-              className="select touch-input"
-              value={transition}
-              onChange={(e) => setTransition(e.target.value as BatchTransition)}
-            >
-              <option value="cut">Cut (Instant)</option>
-              <option value="fade">Fade (0.25s)</option>
-            </select>
-          </div>
-        </div>
-
-        {error && (
-          <div className="inline-alert error" role="alert">
-            {error}
-          </div>
-        )}
-
-        {queuedNotice && (
-          <div className="inline-alert success" role="status">
-            <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-              <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
-              <span>{queuedNotice}</span>
+          {error && (
+            <div className="inline-alert error" role="alert">
+              {error}
             </div>
-            <Link href="/?tab=merged" className="btn btn-secondary btn-sm touch-btn">
-              View Merged
-              <ArrowRight size={14} />
-            </Link>
-          </div>
-        )}
-
-        <button
-          type="submit"
-          className="btn btn-primary btn-lg touch-btn batch-submit-btn"
-          id="btn-submit-batch"
-          disabled={submitting || files.length === 0}
-        >
-          {submitting ? (
-            <>
-              <Loader2 size={16} />
-              Merging…
-            </>
-          ) : (
-            <>
-              <Film size={16} />
-              Merge into 1 Video{files.length > 0 ? ` (${files.length})` : ""}
-            </>
           )}
-        </button>
 
-        <Link href="/?tab=merged" className="btn btn-ghost btn-sm touch-btn" style={{ alignSelf: "center" }}>
-          <Layers size={14} />
-          View Merged Videos in Projects
-          <ArrowRight size={13} />
-        </Link>
+          {queuedNotice && (
+            <div className="inline-alert success" role="status">
+              <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
+                <span>{queuedNotice}</span>
+              </div>
+              <Link href="/?tab=merged" className="btn btn-secondary btn-sm touch-btn">
+                View Merged
+                <ArrowRight size={14} />
+              </Link>
+            </div>
+          )}
+
+          <button
+            type="submit"
+            className="btn btn-primary btn-lg touch-btn batch-submit-btn"
+            id="btn-submit-batch"
+            disabled={submitting || files.length === 0}
+          >
+            {submitting ? (
+              <>
+                <Loader2 size={16} />
+                Queueing…
+              </>
+            ) : (
+              <>
+                <Film size={16} />
+                Merge into 1 Video{files.length > 0 ? ` (${files.length})` : ""}
+              </>
+            )}
+          </button>
+
+          <Link
+            href="/?tab=merged"
+            className="btn btn-ghost btn-sm touch-btn"
+            style={{ alignSelf: "center" }}
+          >
+            <Layers size={14} />
+            View Merged in Studio
+            <ArrowRight size={13} />
+          </Link>
+        </aside>
       </form>
     </div>
   );

@@ -8,11 +8,13 @@ import {
   ArrowRight,
   ArrowUp,
   CheckCircle2,
+  ChevronRight,
   Download,
   Film,
   Layers,
   Loader2,
   Mic,
+  Play,
   Scissors,
   Sparkles,
   Subtitles,
@@ -250,18 +252,10 @@ export function StudioHub() {
     <div className="page-container">
       <div className="hub-header compact-header">
         <div className="min-w-0">
-          <h1 className="hub-title">Projects</h1>
-          <div className="chip-row">
-            <span className="badge badge-neutral">
-              <Scissors size={11} /> Auto-Cut
-            </span>
-            <span className="badge badge-neutral">
-              <Layers size={11} /> Batch Merge
-            </span>
-            <span className="badge badge-amber">
-              <Sparkles size={11} /> 4K Ready
-            </span>
-          </div>
+          <h1 className="hub-title">Studio</h1>
+          <p className="hub-subtitle">
+            {projects.length} clip{projects.length === 1 ? "" : "s"} · {batches.length} merged
+          </p>
         </div>
         <button
           type="button"
@@ -274,30 +268,72 @@ export function StudioHub() {
         </button>
       </div>
 
-      {/* Clips / Merged Tabs */}
-      <div className="hub-tabs" role="tablist" aria-label="Projects view">
+      {/* Quick-Create Command Strip */}
+      <div className="quick-strip" aria-label="Quick actions">
         <button
           type="button"
-          role="tab"
-          aria-selected={hubTab === "clips"}
-          id="hub-tab-clips"
-          className={`hub-tab touch-btn${hubTab === "clips" ? " active" : ""}`}
-          onClick={() => setHubTab("clips")}
+          className="action-tile touch-btn"
+          onClick={() => setUploadOpen(true)}
         >
-          <Film size={15} />
-          <span>Clips ({projects.length})</span>
+          <span className="action-tile-icon">
+            <Scissors size={18} />
+          </span>
+          <span className="action-tile-copy">
+            <strong>Auto-Cut Video</strong>
+            <span>Trim pauses &amp; add captions</span>
+          </span>
+          <ChevronRight size={15} className="action-tile-arrow" />
         </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={hubTab === "merged"}
-          id="hub-tab-merged"
-          className={`hub-tab touch-btn${hubTab === "merged" ? " active" : ""}`}
-          onClick={() => setHubTab("merged")}
-        >
-          <Layers size={15} />
-          <span>Merged ({batches.length})</span>
-        </button>
+
+        <Link href="/batch" className="action-tile touch-btn">
+          <span className="action-tile-icon">
+            <Layers size={18} />
+          </span>
+          <span className="action-tile-copy">
+            <strong>Batch Merge</strong>
+            <span>Combine up to 10 clips</span>
+          </span>
+          <ChevronRight size={15} className="action-tile-arrow" />
+        </Link>
+
+        <Link href="/teleprompter" className="action-tile touch-btn">
+          <span className="action-tile-icon">
+            <Mic size={18} />
+          </span>
+          <span className="action-tile-copy">
+            <strong>Teleprompter</strong>
+            <span>Record with scrolling script</span>
+          </span>
+          <ChevronRight size={15} className="action-tile-arrow" />
+        </Link>
+      </div>
+
+      {/* Library Bar: Clips / Merged Tabs */}
+      <div className="hub-library-bar">
+        <div className="hub-tabs" role="tablist" aria-label="Projects view">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={hubTab === "clips"}
+            id="hub-tab-clips"
+            className={`hub-tab touch-btn${hubTab === "clips" ? " active" : ""}`}
+            onClick={() => setHubTab("clips")}
+          >
+            <Film size={15} />
+            <span>Clips ({projects.length})</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={hubTab === "merged"}
+            id="hub-tab-merged"
+            className={`hub-tab touch-btn${hubTab === "merged" ? " active" : ""}`}
+            onClick={() => setHubTab("merged")}
+          >
+            <Layers size={15} />
+            <span>Merged ({batches.length})</span>
+          </button>
+        </div>
       </div>
 
       {loading ? (
@@ -345,10 +381,15 @@ export function StudioHub() {
                       className="project-thumb"
                       loading="lazy"
                     />
+                    <span className="project-play-badge" aria-hidden="true">
+                      <Play size={18} fill="currentColor" />
+                    </span>
                     <div className="project-thumb-overlay">
                       <span className="project-duration-pill">
                         {formatTime(outDur)}
-                        {savedPct > 0 ? ` (-${savedPct}%)` : ""}
+                        {savedPct > 0 ? (
+                          <span className="saved-pill-accent"> -{savedPct}%</span>
+                        ) : null}
                       </span>
                       <span
                         className={`badge ${

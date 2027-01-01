@@ -48,90 +48,85 @@ export function SettingsView() {
   };
 
   return (
-    <div className="page-container" style={{ display: "flex", flexDirection: "column", gap: 28 }}>
-      <div>
-        <h1 className="hub-title">Integrations &amp; Plan</h1>
-        <p className="hub-subtitle">
-          Every external AI and cloud tool plugs in behind swappable environment
-          variables. Switch your preview plan tier below to test watermark-free,
-          4K export, and 10-video batch gating.
-        </p>
+    <div className="page-container settings-page">
+      <div className="hub-header compact-header">
+        <div className="min-w-0">
+          <h1 className="hub-title">Settings</h1>
+          <p className="hub-subtitle">
+            Cloud adapters, API status, and export plan limits.
+          </p>
+        </div>
       </div>
 
       <section>
         <div className="section-bar">
-          <h2>Connected Tools &amp; Adapters</h2>
+          <h2>Connected Engines</h2>
         </div>
         {adapters && (
           <div className="two-col">
             <div className="panel-card">
               <div className="table-list">
                 <div className="list-row">
-                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                    <Cpu size={16} color="var(--amber)" />
-                    <div>
-                      <div style={{ fontWeight: 600, fontSize: 13 }}>Media Engine</div>
-                      <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                        FFmpeg + ffprobe + libass captions
-                      </div>
+                  <div className="row-lead min-w-0">
+                    <span className="engine-icon"><Cpu size={15} /></span>
+                    <div className="min-w-0">
+                      <div className="row-title">Media Engine</div>
+                      <div className="row-meta">FFmpeg + ffprobe + libass</div>
                     </div>
                   </div>
-                  <span className="badge badge-emerald">Connected</span>
+                  <span className="badge badge-emerald">
+                    <span className="status-dot live" /> Ready
+                  </span>
                 </div>
 
                 <div className="list-row">
-                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                    <Sparkles size={16} color="var(--amber)" />
-                    <div>
-                      <div style={{ fontWeight: 600, fontSize: 13 }}>Speech-to-Text</div>
-                      <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                        {adapters.stt.active}
-                      </div>
+                  <div className="row-lead min-w-0">
+                    <span className="engine-icon"><Sparkles size={15} /></span>
+                    <div className="min-w-0">
+                      <div className="row-title">Speech-to-Text</div>
+                      <div className="row-meta">{adapters.stt.active}</div>
                     </div>
                   </div>
                   <span className={`badge ${adapters.stt.mode === "cloud" ? "badge-emerald" : "badge-neutral"}`}>
-                    {adapters.stt.mode === "cloud" ? "Cloud API" : "Local Fallback"}
+                    <span className={`status-dot${adapters.stt.mode === "cloud" ? " live" : ""}`} />
+                    {adapters.stt.mode === "cloud" ? "Cloud" : "Local"}
                   </span>
                 </div>
 
                 <div className="list-row">
-                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                    <Cloud size={16} color="var(--amber)" />
-                    <div>
-                      <div style={{ fontWeight: 600, fontSize: 13 }}>AI Edit Agent LLM</div>
-                      <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                        {adapters.llm.active}
-                      </div>
+                  <div className="row-lead min-w-0">
+                    <span className="engine-icon"><Cloud size={15} /></span>
+                    <div className="min-w-0">
+                      <div className="row-title">AI Edit Agent</div>
+                      <div className="row-meta">{adapters.llm.active}</div>
                     </div>
                   </div>
                   <span className={`badge ${adapters.llm.mode === "cloud" ? "badge-emerald" : "badge-neutral"}`}>
-                    {adapters.llm.mode === "cloud" ? "Cloud API" : "Local Fallback"}
+                    <span className={`status-dot${adapters.llm.mode === "cloud" ? " live" : ""}`} />
+                    {adapters.llm.mode === "cloud" ? "Cloud" : "Local"}
                   </span>
                 </div>
 
                 <div className="list-row">
-                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                    <HardDrive size={16} color="var(--amber)" />
-                    <div>
-                      <div style={{ fontWeight: 600, fontSize: 13 }}>Storage</div>
-                      <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                        {adapters.storage.active}
-                      </div>
+                  <div className="row-lead min-w-0">
+                    <span className="engine-icon"><HardDrive size={15} /></span>
+                    <div className="min-w-0">
+                      <div className="row-title">Storage</div>
+                      <div className="row-meta">{adapters.storage.active}</div>
                     </div>
                   </div>
                   <span className={`badge ${adapters.storage.mode === "cloud" ? "badge-emerald" : "badge-neutral"}`}>
-                    {adapters.storage.mode === "cloud" ? "Cloud R2" : "Local Disk"}
+                    <span className={`status-dot${adapters.storage.mode === "cloud" ? " live" : ""}`} />
+                    {adapters.storage.mode === "cloud" ? "Cloud R2" : "Local"}
                   </span>
                 </div>
 
                 <div className="list-row">
-                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                    <Layers size={16} color="var(--amber)" />
-                    <div>
-                      <div style={{ fontWeight: 600, fontSize: 13 }}>Batch Queue</div>
-                      <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                        {adapters.queue.active}
-                      </div>
+                  <div className="row-lead min-w-0">
+                    <span className="engine-icon"><Layers size={15} /></span>
+                    <div className="min-w-0">
+                      <div className="row-title">Batch Queue</div>
+                      <div className="row-meta">{adapters.queue.active}</div>
                     </div>
                   </div>
                   <span className="badge badge-neutral">
@@ -142,22 +137,16 @@ export function SettingsView() {
             </div>
 
             <div className="panel-card">
-              <h3 style={{ fontSize: 14, fontWeight: 600 }}>
-                Upgrade with Cloud API Keys
-              </h3>
-              <p style={{ fontSize: 12.5, color: "var(--text-secondary)", lineHeight: 1.5 }}>
-                Copy <code style={{ fontFamily: "var(--font-mono)", color: "var(--amber)" }}>.env.example</code>{" "}
-                to <code style={{ fontFamily: "var(--font-mono)", color: "var(--amber)" }}>.env.local</code>{" "}
-                and add any keys below to switch seamlessly from local adapters to cloud APIs:
-              </p>
+              <div className="batch-card-head">
+                <span className="batch-card-label">Environment Keys</span>
+                <span className="badge badge-neutral">Server</span>
+              </div>
               <div className="table-list">
                 {Object.entries(adapters.envStatus).map(([key, isSet]) => (
-                  <div key={key} className="list-row">
-                    <code style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}>
-                      {key}
-                    </code>
+                  <div key={key} className="list-row env-row">
+                    <code className="env-key-code">{key}</code>
                     <span className={`badge ${isSet ? "badge-emerald" : "badge-neutral"}`}>
-                      {isSet ? "Configured" : "Optional"}
+                      {isSet ? "Active" : "Optional"}
                     </span>
                   </div>
                 ))}
@@ -169,9 +158,9 @@ export function SettingsView() {
 
       <section>
         <div className="section-bar">
-          <h2>Plan Tier Simulator (Entitlement Testing)</h2>
-          <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-            Enforced server-side during export &amp; batch submission
+          <h2>Plan Tier</h2>
+          <span className="row-meta">
+            Controls watermark, 4K export &amp; batch limits
           </span>
         </div>
         <div className="plan-grid">
@@ -194,7 +183,7 @@ export function SettingsView() {
                 </ul>
                 <button
                   type="button"
-                  className={`btn ${active ? "btn-secondary" : "btn-primary"}`}
+                  className={`btn ${active ? "btn-secondary" : "btn-primary"} touch-btn`}
                   style={{ marginTop: "auto" }}
                   disabled={active || saving}
                   onClick={() => void switchPlan(p.tier)}

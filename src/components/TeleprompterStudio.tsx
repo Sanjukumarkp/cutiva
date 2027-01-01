@@ -208,10 +208,34 @@ export function TeleprompterStudio() {
     }
   };
 
+  const wordCount = script.trim() ? script.trim().split(/\s+/).length : 0;
+  const estSeconds = Math.max(1, Math.round((wordCount / 145) * 60));
+
   return (
     <div className="tele-layout">
       <section className="tele-stage-col">
         <div className="tele-stage">
+          {!recordedUrl && (
+            <>
+              <span className="vf-corner vf-tl" aria-hidden="true" />
+              <span className="vf-corner vf-tr" aria-hidden="true" />
+              <span className="vf-corner vf-bl" aria-hidden="true" />
+              <span className="vf-corner vf-br" aria-hidden="true" />
+              <div className={`tele-tally${recording ? " recording" : ""}`}>
+                <span className="tele-tally-dot" />
+                <span>
+                  {recording
+                    ? `REC ${String(Math.floor(recSeconds / 60)).padStart(2, "0")}:${String(recSeconds % 60).padStart(2, "0")}`
+                    : cameraReady
+                      ? "LIVE"
+                      : scrolling
+                        ? "REHEARSE"
+                        : "STANDBY"}
+                </span>
+              </div>
+            </>
+          )}
+
           {recordedUrl ? (
             <video src={recordedUrl} controls playsInline className="tele-video" />
           ) : (
@@ -221,26 +245,26 @@ export function TeleprompterStudio() {
               muted
               playsInline
               className={`tele-video${mirrored ? " mirrored" : ""}`}
-              style={{ opacity: cameraReady ? 1 : 0.15 }}
+              style={{ opacity: cameraReady ? 1 : 0.14 }}
             />
           )}
 
           {!cameraReady && !recordedUrl && !scrolling && (
             <div className="tele-permission-card">
-              <Camera size={24} color="var(--amber)" style={{ margin: "0 auto 8px" }} />
-              <div style={{ fontWeight: 600, marginBottom: 6 }}>
-                Enable Camera to Record
-              </div>
-              <p style={{ fontSize: 12.5, color: "var(--text-secondary)", marginBottom: 12 }}>
+              <span className="tele-cam-ring">
+                <Camera size={22} />
+              </span>
+              <div className="tele-perm-title">Camera Ready When You Are</div>
+              <p className="tele-perm-sub">
                 {cameraError ||
-                  "Your teleprompter script floats near the top lens so your eye line looks natural."}
+                  "Script floats right below your lens for natural eye contact."}
               </p>
               <button
                 type="button"
-                className="btn btn-primary btn-sm touch-btn"
+                className="btn btn-primary touch-btn"
                 onClick={() => void startCamera()}
               >
-                <Video size={14} />
+                <Video size={15} />
                 Enable Camera &amp; Mic
               </button>
             </div>
@@ -361,8 +385,10 @@ export function TeleprompterStudio() {
 
       <aside className="panel-card">
         <div className="tele-side-head">
-          <h1 style={{ fontSize: 17, fontWeight: 700 }}>Teleprompter</h1>
-          <span className="badge badge-neutral">Script auto-attaches</span>
+          <h1 style={{ fontSize: 17, fontWeight: 700 }}>Script</h1>
+          <span className="badge badge-neutral mono-badge">
+            {wordCount} words · ~{estSeconds}s
+          </span>
         </div>
 
         <div className="field">

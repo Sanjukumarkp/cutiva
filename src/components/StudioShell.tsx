@@ -40,32 +40,36 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
       .catch(() => {});
   }, [pathname]);
 
-  const navItems = [
+  const primaryItems = [
     { href: "/", label: "Studio", icon: Clapperboard },
     { href: "/batch", label: "Batch", icon: Layers },
     { href: "/teleprompter", label: "Record", icon: Mic },
-    { href: "/settings", label: "Settings", icon: Settings },
   ];
 
   const mobileNavItems = [
-    { href: "/", label: "Projects", icon: FolderKanban },
+    { href: "/", label: "Studio", icon: FolderKanban },
     { href: "/batch", label: "Batch", icon: Layers },
     { href: "/teleprompter", label: "Record", icon: Mic },
     { href: "/settings", label: "Settings", icon: Settings },
   ];
 
+  const shortTier = planTier === "pro" ? "PRO" : planTier === "creator" ? "CR" : "FR";
+
   return (
     <div className={isEditor ? "shell-editor" : "shell-page"}>
-      <header className="studio-nav">
-        <Link href="/" className="studio-brand" id="nav-brand">
+      {/* Desktop Left Icon-Only Rail */}
+      <aside className="side-rail" aria-label="Primary navigation">
+        <Link href="/" className="rail-brand" id="rail-brand" aria-label="Cutiva Studio">
           <span className="studio-brand-mark">
-            <Video size={15} strokeWidth={2.5} />
+            <Video size={17} strokeWidth={2.4} />
           </span>
-          <span>Cutiva</span>
+          <span className="rail-tooltip">Cutiva</span>
         </Link>
 
-        <nav className="studio-nav-links" aria-label="Main navigation">
-          {navItems.map((item) => {
+        <div className="rail-divider" />
+
+        <nav className="rail-nav" aria-label="Workspace">
+          {primaryItems.map((item) => {
             const Icon = item.icon;
             const active =
               item.href === "/"
@@ -75,20 +79,52 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
               <Link
                 key={item.href}
                 href={item.href}
-                className={`nav-link${active ? " active" : ""}`}
-                id={`nav-${item.label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
+                className={`rail-item${active ? " active" : ""}`}
+                id={`nav-${item.label.toLowerCase()}`}
+                aria-label={item.label}
               >
-                <Icon size={15} />
-                <span>{item.label}</span>
+                <Icon size={19} strokeWidth={active ? 2.2 : 1.9} />
+                <span className="rail-tooltip">{item.label}</span>
               </Link>
             );
           })}
         </nav>
 
+        <div className="rail-bottom">
+          <Link
+            href="/settings"
+            className={`rail-item${pathname.startsWith("/settings") ? " active" : ""}`}
+            id="nav-settings"
+            aria-label="Settings"
+          >
+            <Settings size={19} strokeWidth={pathname.startsWith("/settings") ? 2.2 : 1.9} />
+            <span className="rail-tooltip">Settings</span>
+          </Link>
+
+          <Link
+            href="/settings"
+            className="rail-plan-badge"
+            id="nav-plan-chip"
+            aria-label={`Current plan: ${PLAN_LABELS_DESKTOP[planTier]}`}
+          >
+            <span>{shortTier}</span>
+            <span className="rail-tooltip">{PLAN_LABELS_DESKTOP[planTier]}</span>
+          </Link>
+        </div>
+      </aside>
+
+      {/* Mobile Slim Top Header */}
+      <header className="studio-nav mobile-only-nav">
+        <Link href="/" className="studio-brand" id="nav-brand">
+          <span className="studio-brand-mark">
+            <Video size={14} strokeWidth={2.5} />
+          </span>
+          <span>Cutiva</span>
+        </Link>
+
         <div className="studio-nav-right">
-          <Link href="/settings" className="plan-chip" id="nav-plan-chip">
+          <Link href="/settings" className="plan-chip" id="mobile-plan-chip">
             <Sparkles size={12} />
-            <span className="plan-label-desktop">{PLAN_LABELS_DESKTOP[planTier]}</span>
             <span className="plan-label-mobile">{PLAN_LABELS[planTier]}</span>
           </Link>
         </div>
