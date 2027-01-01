@@ -335,6 +335,7 @@ export interface RenderOptions {
   burnCaptions: boolean;
   watermark: boolean;
   overlays?: OverlayItem[];
+  fadeEdgesSec?: number;
 }
 
 function escapeDrawtextValue(value: string): string {
@@ -508,6 +509,25 @@ export async function renderTimelineToMp4(opts: RenderOptions): Promise<{
       );
     }
 
+    const totalOutSec = active.reduce(
+      (acc, s) =>
+        acc +
+        Math.max(
+          0.08,
+          Math.min(probe.duration || s.sourceEnd, s.sourceEnd) - Math.max(0, s.sourceStart)
+        ),
+      0
+    );
+    const edgeFade =
+      opts.fadeEdgesSec && opts.fadeEdgesSec > 0 && totalOutSec > opts.fadeEdgesSec * 2.5
+        ? Number(opts.fadeEdgesSec.toFixed(3))
+        : 0;
+
+    if (edgeFade > 0 && imageOverlays.length === 0) {
+      const fadeOutAt = Math.max(0, totalOutSec - edgeFade).toFixed(3);
+      videoPost.push(`fade=t=in:st=0:d=${edgeFade}`, `fade=t=out:st=${fadeOutAt}:d=${edgeFade}`);
+    }
+
     let currentVideoLabel = imageOverlays.length > 0 ? "vbase" : "vout";
     filterParts.push(`[vcat]${videoPost.join(",")}[${currentVideoLabel}]`);
 
@@ -519,7 +539,8 @@ export async function renderTimelineToMp4(opts: RenderOptions): Promise<{
         Math.round((width * Math.max(0.1, Math.min(0.95, ov.item.scale))) / 2) * 2
       );
       const scaledLabel = `ov${idx}`;
-      const nextLabel = idx === imageOverlays.length - 1 ? "vout" : `vmix${idx}`;
+      const isLast = idx === imageOverlays.length - 1;
+      const nextLabel = isLast && edgeFade === 0 ? "vout" : `vmix${idx}`;
       const xExpr = `max(0,min(W-w,W*${ov.item.x.toFixed(3)}-w/2))`;
       const yExpr = `max(0,min(H-h,H*${ov.item.y.toFixed(3)}-h/2))`;
       const enableExpr = `between(t,${ov.outStart.toFixed(3)},${ov.outEnd.toFixed(3)})`;
@@ -529,6 +550,13 @@ export async function renderTimelineToMp4(opts: RenderOptions): Promise<{
       );
       currentVideoLabel = nextLabel;
     });
+
+    if (edgeFade > 0 && imageOverlays.length > 0) {
+      const fadeOutAt = Math.max(0, totalOutSec - edgeFade).toFixed(3);
+      filterParts.push(
+        `[${currentVideoLabel}]fade=t=in:st=0:d=${edgeFade},fade=t=out:st=${fadeOutAt}:d=${edgeFade}[vout]`
+      );
+    }
 
     const audioPost: string[] = [];
     if (opts.audio.denoise) {
@@ -541,6 +569,10 @@ export async function renderTimelineToMp4(opts: RenderOptions): Promise<{
       `loudnorm=I=${opts.audio.normalizeLufs}:TP=-1.5:LRA=11`,
       "aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo"
     );
+    if (edgeFade > 0) {
+      const fadeOutAt = Math.max(0, totalOutSec - edgeFade).toFixed(3);
+      audioPost.push(`afade=t=in:st=0:d=${edgeFade}`, `afade=t=out:st=${fadeOutAt}:d=${edgeFade}`);
+    }
     filterParts.push(`[acat]${audioPost.join(",")}[aout]`);
 
     const crf = opts.resolution === "4k" ? "20" : opts.resolution === "1080p" ? "21" : "23";

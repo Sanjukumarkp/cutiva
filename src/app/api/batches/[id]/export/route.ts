@@ -3,13 +3,15 @@ import { z } from "zod";
 import { isBatchExportActive, runBatchExportInBackground } from "@/lib/batchExport";
 import { resolutionAllowed } from "@/lib/presets";
 import { getBatch, getSettings } from "@/lib/store";
-import { ResolutionSchema } from "@/lib/types";
+import { AspectRatioSchema, BatchTransitionSchema, ResolutionSchema } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const BatchExportSchema = z.object({
   resolution: ResolutionSchema.optional(),
+  aspectRatio: AspectRatioSchema.optional(),
+  transition: BatchTransitionSchema.optional(),
   burnCaptions: z.boolean().default(true),
   mode: z.enum(["merge", "zip"]).default("merge"),
   projectOrder: z.array(z.string()).optional(),
@@ -61,6 +63,8 @@ export async function POST(
     burnCaptions: parsed.data.burnCaptions,
     mode: parsed.data.mode,
     projectOrder: parsed.data.projectOrder,
+    aspectRatio: parsed.data.aspectRatio,
+    transition: parsed.data.transition,
   });
 
   return NextResponse.json(

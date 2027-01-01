@@ -1,15 +1,23 @@
 import { NextRequest, NextResponse } from "next/server";
 import { runBatchInBackground, saveUploadedFile } from "@/lib/pipeline";
 import { PLAN_ENTITLEMENTS } from "@/lib/presets";
-import { getSettings, listBatches, saveBatch } from "@/lib/store";
-import { BatchItem, BatchJob, Resolution } from "@/lib/types";
+import { getSettings, listBatches, listProjects, saveBatch } from "@/lib/store";
+import { AspectRatio, BatchItem, BatchJob, BatchTransition, Resolution } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  const batches = await listBatches();
-  return NextResponse.json({ batches });
+  const [batches, projects] = await Promise.all([listBatches(), listProjects()]);
+  const existingIds = new Set(projects.map((p) => p.id));
+  const enriched = batches.map((b) => ({
+    ...b,
+    items: b.items.map((item) => ({
+      ...item,
+      missing: !existingIds.has(item.projectId),
+    })),
+  }));
+  return NextResponse.json({ batches: enriched });
 }
 
 export async function POST(req: NextRequest) {
@@ -52,6 +60,13 @@ export async function POST(req: NextRequest) {
     const targetResRaw = String(form.get("targetResolution") ?? "1080p");
     const targetResolution: Resolution =
       targetResRaw === "4k" || targetResRaw === "720p" ? targetResRaw : "1080p";
+    const aspectRaw = String(form.get("aspectRatio") ?? "");
+    const aspectRatio: AspectRatio | undefined =
+      aspectRaw === "9:16" || aspectRaw === "1:1" || aspectRaw === "16:9"
+        ? aspectRaw
+        : undefined;
+    const transitionRaw = String(form.get("transition") ?? "cut");
+    const transition: BatchTransition = transitionRaw === "fade" ? "fade" : "cut";
 
     const batchId = `batch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const uploads = [];
@@ -91,6 +106,8 @@ export async function POST(req: NextRequest) {
       updatedAt: now,
       presetId,
       targetResolution,
+      aspectRatio,
+      transition,
       status: "queued",
       autoMerge: true,
       exportMode: "merge",

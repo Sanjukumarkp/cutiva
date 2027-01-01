@@ -180,6 +180,35 @@ export async function updateBatch(
   return result;
 }
 
+export async function deleteBatch(id: string): Promise<boolean> {
+  let removed = false;
+  let target: BatchJob | undefined;
+  await serializeWrite(async () => {
+    const items = await readJsonFile<BatchJob[]>(BATCHES_FILE, []);
+    target = items.find((b) => b.id === id);
+    if (!target) return;
+    removed = true;
+    await writeJsonAtomic(
+      BATCHES_FILE,
+      items.filter((b) => b.id !== id)
+    );
+  });
+  if (target) {
+    const files = [target.mergedFilename, target.zipFilename]
+      .filter(Boolean)
+      .map((name) => path.join(EXPORTS_DIR, name as string));
+    if (target.mergedSrtUrl) {
+      files.push(path.join(EXPORTS_DIR, path.basename(target.mergedSrtUrl)));
+    }
+    for (const file of files) {
+      if (file.startsWith(EXPORTS_DIR + path.sep)) {
+        await fs.unlink(file).catch(() => {});
+      }
+    }
+  }
+  return removed;
+}
+
 export async function getSettings(): Promise<AppSettings> {
   await ensureDataDirs();
   return readJsonFile<AppSettings>(SETTINGS_FILE, {

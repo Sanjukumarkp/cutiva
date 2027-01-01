@@ -232,8 +232,12 @@ export const BatchItemSchema = z.object({
   exportedResolution: ResolutionSchema.optional(),
   exportSizeBytes: z.number().optional(),
   error: z.string().optional(),
+  missing: z.boolean().optional(),
 });
 export type BatchItem = z.infer<typeof BatchItemSchema>;
+
+export const BatchTransitionSchema = z.enum(["cut", "fade"]);
+export type BatchTransition = z.infer<typeof BatchTransitionSchema>;
 
 export const BatchJobSchema = z.object({
   id: z.string(),
@@ -242,6 +246,8 @@ export const BatchJobSchema = z.object({
   updatedAt: z.string(),
   presetId: z.string(),
   targetResolution: ResolutionSchema,
+  aspectRatio: AspectRatioSchema.optional(),
+  transition: BatchTransitionSchema.default("cut").optional(),
   status: z.enum(["queued", "processing", "completed", "partial_error"]),
   autoMerge: z.boolean().default(true).optional(),
   exportMode: z.enum(["merge", "zip"]).default("merge").optional(),

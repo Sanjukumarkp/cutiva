@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { BRAND_PRESETS, PLAN_ENTITLEMENTS } from "@/lib/presets";
-import { PlanTier, Resolution } from "@/lib/types";
+import { AspectRatio, BatchTransition, PlanTier, Resolution } from "@/lib/types";
 
 export function BatchStudio() {
   const [planTier, setPlanTier] = useState<PlanTier>("pro");
@@ -23,6 +23,8 @@ export function BatchStudio() {
   const [batchName, setBatchName] = useState("");
   const [presetId, setPresetId] = useState("ugc_snappy");
   const [targetRes, setTargetRes] = useState<Resolution>("1080p");
+  const [aspectRatio, setAspectRatio] = useState<AspectRatio>("9:16");
+  const [transition, setTransition] = useState<BatchTransition>("cut");
   const [submitting, setSubmitting] = useState(false);
   const [creatingDemo, setCreatingDemo] = useState(false);
   const [queuedNotice, setQueuedNotice] = useState<string>("");
@@ -88,6 +90,8 @@ export function BatchStudio() {
       fd.append("name", batchName);
       fd.append("presetId", presetId);
       fd.append("targetResolution", targetRes);
+      fd.append("aspectRatio", aspectRatio);
+      fd.append("transition", transition);
       files.forEach((f) => fd.append("files", f));
       const res = await fetch("/api/batches", { method: "POST", body: fd });
       const data = await res.json();
@@ -270,6 +274,34 @@ export function BatchStudio() {
               <option value="4k" disabled={planTier !== "pro"}>
                 4K {planTier !== "pro" ? "(Pro)" : "UHD"}
               </option>
+            </select>
+          </div>
+        </div>
+
+        <div className="batch-preset-row">
+          <div className="field min-w-0">
+            <label htmlFor="batch-aspect">Aspect Ratio</label>
+            <select
+              id="batch-aspect"
+              className="select touch-input"
+              value={aspectRatio}
+              onChange={(e) => setAspectRatio(e.target.value as AspectRatio)}
+            >
+              <option value="9:16">9:16 Vertical (Reels/Shorts)</option>
+              <option value="1:1">1:1 Square</option>
+              <option value="16:9">16:9 Landscape</option>
+            </select>
+          </div>
+          <div className="field min-w-0">
+            <label htmlFor="batch-transition">Transition</label>
+            <select
+              id="batch-transition"
+              className="select touch-input"
+              value={transition}
+              onChange={(e) => setTransition(e.target.value as BatchTransition)}
+            >
+              <option value="cut">Cut (Instant)</option>
+              <option value="fade">Fade (0.25s)</option>
             </select>
           </div>
         </div>

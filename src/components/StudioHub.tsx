@@ -27,7 +27,7 @@ import {
   formatBytes,
   formatTime,
 } from "@/lib/presets";
-import { BatchJob, PlanTier, ProjectRecord, Resolution } from "@/lib/types";
+import { AspectRatio, BatchJob, BatchTransition, PlanTier, ProjectRecord, Resolution } from "@/lib/types";
 
 type HubTab = "clips" | "merged";
 
@@ -47,6 +47,8 @@ export function StudioHub() {
   const [script, setScript] = useState("");
   const [presetId, setPresetId] = useState("ugc_snappy");
   const [exportResByBatch, setExportResByBatch] = useState<Record<string, Resolution>>({});
+  const [exportAspectByBatch, setExportAspectByBatch] = useState<Record<string, AspectRatio>>({});
+  const [exportTransitionByBatch, setExportTransitionByBatch] = useState<Record<string, BatchTransition>>({});
   const [exportingError, setExportingError] = useState<Record<string, string>>({});
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -180,8 +182,22 @@ export function StudioHub() {
     );
   };
 
+  const handleDeleteBatch = async (id: string, name: string) => {
+    if (!confirm(`Delete batch "${name}" and its merged export files?`)) return;
+    const res = await fetch(`/api/batches/${id}`, { method: "DELETE" });
+    if (res.ok) {
+      setBatches((prev) => prev.filter((b) => b.id !== id));
+    }
+  };
+
   const triggerBatchExport = async (batch: BatchJob, mode: "merge" | "zip") => {
     const resChoice = exportResByBatch[batch.id] ?? batch.targetResolution;
+    const aspectChoice =
+      exportAspectByBatch[batch.id] ??
+      batch.aspectRatio ??
+      BRAND_PRESETS.find((p) => p.id === batch.presetId)?.aspectRatio ??
+      "9:16";
+    const transitionChoice = exportTransitionByBatch[batch.id] ?? batch.transition ?? "cut";
     setExportingError((prev) => ({ ...prev, [batch.id]: "" }));
     try {
       const res = await fetch(`/api/batches/${batch.id}/export`, {
@@ -189,6 +205,8 @@ export function StudioHub() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           resolution: resChoice,
+          aspectRatio: aspectChoice,
+          transition: transitionChoice,
           burnCaptions: true,
           mode,
           projectOrder: batch.items.map((i) => i.projectId),
@@ -207,12 +225,14 @@ export function StudioHub() {
           b.id === batch.id
             ? {
                 ...b,
+                aspectRatio: aspectChoice,
+                transition: transitionChoice,
                 exportMode: mode,
                 exportStatus: "exporting",
                 exportProgress: 5,
                 exportMessage:
                   mode === "merge"
-                    ? `Merging into 1 ${resChoice.toUpperCase()} video...`
+                    ? `Merging into 1 ${resChoice.toUpperCase()} (${aspectChoice}) video...`
                     : `Bundling ${resChoice.toUpperCase()} ZIP...`,
               }
             : b
@@ -410,7 +430,14 @@ export function StudioHub() {
         <div className="merged-list">
           {batches.map((b) => {
             const readyCount = b.items.filter((i) => i.status === "ready").length;
+            const availableCount = b.items.filter((i) => i.status === "ready" && !i.missing).length;
             const selectedExportRes = exportResByBatch[b.id] ?? b.targetResolution;
+            const selectedAspect =
+              exportAspectByBatch[b.id] ??
+              b.aspectRatio ??
+              BRAND_PRESETS.find((p) => p.id === b.presetId)?.aspectRatio ??
+              "9:16";
+            const selectedTransition = exportTransitionByBatch[b.id] ?? b.transition ?? "cut";
             const isExporting = b.exportStatus === "exporting";
             const batchErr = exportingError[b.id];
 
@@ -420,31 +447,42 @@ export function StudioHub() {
                   <div className="min-w-0">
                     <div className="clamp-2 merged-title">{b.name}</div>
                     <div className="row-meta">
-                      {b.items.length} clips → 1 · {selectedExportRes.toUpperCase()} ·{" "}
-                      {BRAND_PRESETS.find((p) => p.id === b.presetId)?.name ?? b.presetId}
+                      {b.items.length} clips → 1 · {selectedAspect} · {selectedExportRes.toUpperCase()} ·{" "}
+                      {selectedTransition === "fade" ? "Fade" : "Cut"}
                     </div>
                   </div>
-                  <span
-                    className={`badge ${
-                      b.mergedUrl || b.status === "completed"
-                        ? "badge-emerald"
-                        : b.status === "partial_error"
-                          ? "badge-coral"
-                          : "badge-amber"
-                    }`}
-                  >
-                    {b.mergedUrl ? (
-                      <>
-                        <CheckCircle2 size={12} /> Merged
-                      </>
-                    ) : b.status === "completed" ? (
-                      <>
-                        <CheckCircle2 size={12} /> Ready
-                      </>
-                    ) : (
-                      b.status
-                    )}
-                  </span>
+                  <div className="row-actions" style={{ gap: 4 }}>
+                    <span
+                      className={`badge ${
+                        b.mergedUrl || b.status === "completed"
+                          ? "badge-emerald"
+                          : b.status === "partial_error"
+                            ? "badge-coral"
+                            : "badge-amber"
+                      }`}
+                    >
+                      {b.mergedUrl ? (
+                        <>
+                          <CheckCircle2 size={12} /> Merged
+                        </>
+                      ) : b.status === "completed" ? (
+                        <>
+                          <CheckCircle2 size={12} /> Ready
+                        </>
+                      ) : (
+                        b.status
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-icon touch-icon"
+                      aria-label={`Delete batch ${b.name}`}
+                      disabled={isExporting}
+                      onClick={() => void handleDeleteBatch(b.id, b.name)}
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  </div>
                 </div>
 
                 {b.mergedUrl && (
@@ -498,7 +536,9 @@ export function StudioHub() {
                           </span>
                           <span className="clamp-2 row-title">{item.title}</span>
                         </div>
-                        {item.status === "ready" ? (
+                        {item.missing ? (
+                          <span className="badge badge-coral">Source deleted</span>
+                        ) : item.status === "ready" ? (
                           <div className="row-actions">
                             <button
                               type="button"
@@ -531,11 +571,11 @@ export function StudioHub() {
                       </div>
                       <div className="progress-track">
                         <div
-                          className={`progress-fill${item.status === "ready" ? " done" : ""}`}
+                          className={`progress-fill${item.status === "ready" && !item.missing ? " done" : ""}`}
                           style={{ width: `${item.progress}%` }}
                         />
                       </div>
-                      {item.error && (
+                      {item.error && !item.missing && (
                         <span style={{ fontSize: 11.5, color: "#fca5a5" }}>
                           {item.error}
                         </span>
@@ -544,9 +584,44 @@ export function StudioHub() {
                   ))}
                 </div>
 
-                {readyCount > 0 && (
+                {availableCount > 0 && (
                   <div className="merged-action-bar">
                     <div className="action-wrap">
+                      <select
+                        className="select touch-input"
+                        aria-label="Merge aspect ratio"
+                        style={{ padding: "6px 10px", fontSize: 12 }}
+                        value={selectedAspect}
+                        disabled={isExporting}
+                        onChange={(e) =>
+                          setExportAspectByBatch((prev) => ({
+                            ...prev,
+                            [b.id]: e.target.value as AspectRatio,
+                          }))
+                        }
+                      >
+                        <option value="9:16">9:16</option>
+                        <option value="1:1">1:1</option>
+                        <option value="16:9">16:9</option>
+                      </select>
+
+                      <select
+                        className="select touch-input"
+                        aria-label="Merge transition"
+                        style={{ padding: "6px 10px", fontSize: 12 }}
+                        value={selectedTransition}
+                        disabled={isExporting}
+                        onChange={(e) =>
+                          setExportTransitionByBatch((prev) => ({
+                            ...prev,
+                            [b.id]: e.target.value as BatchTransition,
+                          }))
+                        }
+                      >
+                        <option value="cut">Cut</option>
+                        <option value="fade">Fade</option>
+                      </select>
+
                       <select
                         className="select touch-input"
                         aria-label="Merge export resolution"
@@ -583,8 +658,8 @@ export function StudioHub() {
                           <>
                             <Film size={13} />
                             {b.mergedUrl
-                              ? `Re-Merge (${readyCount})`
-                              : `Merge (${readyCount})`}
+                              ? `Re-Merge (${availableCount})`
+                              : `Merge (${availableCount})`}
                           </>
                         )}
                       </button>

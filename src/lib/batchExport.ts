@@ -102,6 +102,8 @@ export async function runBatchExportInBackground(
     burnCaptions: boolean;
     mode?: "merge" | "zip";
     projectOrder?: string[];
+    aspectRatio?: BatchJob["aspectRatio"];
+    transition?: BatchJob["transition"];
   }
 ): Promise<void> {
   if (activeBatchExports.has(batch.id)) return;
@@ -120,6 +122,8 @@ async function executeBatchExport(
     burnCaptions: boolean;
     mode?: "merge" | "zip";
     projectOrder?: string[];
+    aspectRatio?: BatchJob["aspectRatio"];
+    transition?: BatchJob["transition"];
   }
 ): Promise<void> {
   await ensureDataDirs();
@@ -128,7 +132,8 @@ async function executeBatchExport(
   const entitlements = PLAN_ENTITLEMENTS[settings.planTier];
   const watermark = !entitlements.watermarkFree;
   const preset = getBrandPreset(batch.presetId);
-  const sharedAspectRatio = preset.aspectRatio;
+  const sharedAspectRatio = opts.aspectRatio ?? batch.aspectRatio ?? preset.aspectRatio;
+  const transition = opts.transition ?? batch.transition ?? "cut";
 
   const readyItems = orderReadyItems(batch, opts.projectOrder);
   if (readyItems.length === 0) {
@@ -145,6 +150,8 @@ async function executeBatchExport(
   await updateBatch(batch.id, (b) => ({
     ...b,
     targetResolution: opts.resolution,
+    aspectRatio: sharedAspectRatio,
+    transition,
     exportMode: mode,
     exportStatus: "exporting",
     exportProgress: 5,
@@ -194,7 +201,18 @@ async function executeBatchExport(
       const item = readyItems[idx];
       try {
         const project = await getProject(item.projectId);
-        if (!project) continue;
+        if (!project) {
+          doneCount++;
+          await updateBatch(batch.id, (b) => ({
+            ...b,
+            items: b.items.map((it) =>
+              it.projectId === item.projectId
+                ? { ...it, error: "Source clip was deleted.", missing: true }
+                : it
+            ),
+          }));
+          continue;
+        }
 
         const hasEnabledSegment = project.timeline.segments.some(
           (s) => s.enabled && s.sourceEnd - s.sourceStart >= 0.08
@@ -235,6 +253,8 @@ async function executeBatchExport(
           burnCaptions: opts.burnCaptions && hasRealCaptions,
           // In merge mode, apply Free-tier watermark once across the final combined video
           watermark: mode === "merge" ? false : watermark,
+          overlays: project.timeline.overlays ?? [],
+          fadeEdgesSec: mode === "merge" && transition === "fade" && readyItems.length > 1 ? 0.25 : 0,
         });
 
         const probed = await probeVideo(rendered.outputPath).catch(() => null);
