@@ -111,6 +111,19 @@ export const ExportConfigSchema = z.object({
 });
 export type ExportConfig = z.infer<typeof ExportConfigSchema>;
 
+export const OverlayItemSchema = z.object({
+  id: z.string(),
+  type: z.enum(["image", "symbol"]),
+  srcOrGlyph: z.string(),
+  label: z.string().optional(),
+  x: z.number().min(0).max(1).default(0.5),
+  y: z.number().min(0).max(1).default(0.25),
+  scale: z.number().min(0.1).max(2.5).default(0.3),
+  start: z.number().min(0).default(0),
+  end: z.number().min(0),
+});
+export type OverlayItem = z.infer<typeof OverlayItemSchema>;
+
 export const TimelineStateSchema = z.object({
   duration: z.number(),
   width: z.number(),
@@ -121,6 +134,7 @@ export const TimelineStateSchema = z.object({
   silences: z.array(z.object({ start: z.number(), end: z.number() })).default([]),
   bRollRanges: z.array(BRollRangeSchema).optional(),
   highlights: z.array(HighlightClipSchema).default([]),
+  overlays: z.array(OverlayItemSchema).default([]).optional(),
   captionStyle: CaptionStyleConfigSchema,
   audio: AudioConfigSchema,
   autoCut: AutoCutSettingsSchema,

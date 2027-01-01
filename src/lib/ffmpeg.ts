@@ -4,12 +4,13 @@ import path from "path";
 import { promisify } from "util";
 import { generateAssSubtitles } from "./captions";
 import { getOutputDimensions } from "./presets";
-import { EXPORTS_DIR, ensureDataDirs } from "./store";
+import { EXPORTS_DIR, OVERLAYS_DIR, ensureDataDirs } from "./store";
 import {
   AspectRatio,
   AudioConfig,
   BRollRange,
   CaptionStyleConfig,
+  OverlayItem,
   Resolution,
   Segment,
   WordToken,
@@ -333,6 +334,42 @@ export interface RenderOptions {
   resolution: Resolution;
   burnCaptions: boolean;
   watermark: boolean;
+  overlays?: OverlayItem[];
+}
+
+function escapeDrawtextValue(value: string): string {
+  return value
+    .replace(/\\/g, "\\\\")
+    .replace(/:/g, "\\:")
+    .replace(/'/g, "\\'")
+    .replace(/%/g, "\\%");
+}
+
+function mapSourceRangeToOutput(
+  start: number,
+  end: number,
+  active: Segment[]
+): { outStart: number; outEnd: number } | null {
+  let cursor = 0;
+  let outStart: number | null = null;
+  let outEnd: number | null = null;
+  for (const seg of active) {
+    const segLen = seg.sourceEnd - seg.sourceStart;
+    const ovStart = Math.max(start, seg.sourceStart);
+    const ovEnd = Math.min(end, seg.sourceEnd);
+    if (ovEnd > ovStart) {
+      const s = cursor + (ovStart - seg.sourceStart);
+      const e = cursor + (ovEnd - seg.sourceStart);
+      outStart = outStart === null ? s : Math.min(outStart, s);
+      outEnd = outEnd === null ? e : Math.max(outEnd, e);
+    }
+    cursor += segLen;
+  }
+  if (outStart === null || outEnd === null || outEnd <= outStart) return null;
+  return {
+    outStart: Number(outStart.toFixed(3)),
+    outEnd: Number(outEnd.toFixed(3)),
+  };
 }
 
 export async function renderTimelineToMp4(opts: RenderOptions): Promise<{
@@ -356,6 +393,38 @@ export async function renderTimelineToMp4(opts: RenderOptions): Promise<{
   const exportId = `exp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const filename = `${opts.projectId}_${opts.resolution}_${exportId}.mp4`;
   const outputPath = path.join(EXPORTS_DIR, filename);
+
+  // Resolve valid image overlay inputs stored inside OVERLAYS_DIR
+  const imageOverlays: Array<{
+    item: OverlayItem;
+    filePath: string;
+    outStart: number;
+    outEnd: number;
+  }> = [];
+  const symbolOverlays: Array<{
+    item: OverlayItem;
+    outStart: number;
+    outEnd: number;
+  }> = [];
+
+  for (const ov of opts.overlays ?? []) {
+    const mapped = mapSourceRangeToOutput(ov.start, ov.end, active);
+    if (!mapped) continue;
+    if (ov.type === "image" && ov.srcOrGlyph.startsWith("/api/media/overlays/")) {
+      const baseName = path.basename(ov.srcOrGlyph);
+      const resolved = path.resolve(OVERLAYS_DIR, baseName);
+      if (resolved.startsWith(OVERLAYS_DIR + path.sep)) {
+        try {
+          await fs.access(resolved);
+          imageOverlays.push({ item: ov, filePath: resolved, ...mapped });
+        } catch {
+          // Skip missing overlay file cleanly
+        }
+      }
+    } else if (ov.type === "symbol" && ov.srcOrGlyph.trim()) {
+      symbolOverlays.push({ item: ov, ...mapped });
+    }
+  }
 
   let assPath: string | null = null;
   try {
@@ -413,6 +482,24 @@ export async function renderTimelineToMp4(opts: RenderOptions): Promise<{
       videoPost.push(`ass='${escapeFilterPath(assPath)}'`);
     }
 
+    // Symbol / badge overlays via drawtext
+    for (const sym of symbolOverlays) {
+      const fontSize = Math.max(
+        20,
+        Math.round(height * 0.065 * Math.max(0.3, Math.min(2.2, sym.item.scale)))
+      );
+      const xExpr = `max(0,min(w-tw,w*${sym.item.x.toFixed(3)}-tw/2))`;
+      const yExpr = `max(0,min(h-th,h*${sym.item.y.toFixed(3)}-th/2))`;
+      const enableExpr = `between(t,${sym.outStart.toFixed(3)},${sym.outEnd.toFixed(3)})`;
+      const isBadge = sym.item.srcOrGlyph.length > 1;
+      const boxPart = isBadge
+        ? `:box=1:boxcolor=0xf59e0b@0.92:boxborderw=${Math.round(fontSize * 0.28)}:fontcolor=0x111215`
+        : `:fontcolor=white:shadowcolor=black@0.75:shadowx=2:shadowy=2`;
+      videoPost.push(
+        `drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:text='${escapeDrawtextValue(sym.item.srcOrGlyph)}':fontsize=${fontSize}:x='${xExpr}':y='${yExpr}'${boxPart}:enable='${enableExpr}'`
+      );
+    }
+
     if (opts.watermark) {
       const wmSize = Math.round(height * 0.022);
       const pad = Math.round(width * 0.045);
@@ -421,7 +508,27 @@ export async function renderTimelineToMp4(opts: RenderOptions): Promise<{
       );
     }
 
-    filterParts.push(`[vcat]${videoPost.join(",")}[vout]`);
+    let currentVideoLabel = imageOverlays.length > 0 ? "vbase" : "vout";
+    filterParts.push(`[vcat]${videoPost.join(",")}[${currentVideoLabel}]`);
+
+    // Image overlays composited sequentially with FFmpeg overlay filter
+    imageOverlays.forEach((ov, idx) => {
+      const inputIdx = idx + 1;
+      const targetW = Math.max(
+        48,
+        Math.round((width * Math.max(0.1, Math.min(0.95, ov.item.scale))) / 2) * 2
+      );
+      const scaledLabel = `ov${idx}`;
+      const nextLabel = idx === imageOverlays.length - 1 ? "vout" : `vmix${idx}`;
+      const xExpr = `max(0,min(W-w,W*${ov.item.x.toFixed(3)}-w/2))`;
+      const yExpr = `max(0,min(H-h,H*${ov.item.y.toFixed(3)}-h/2))`;
+      const enableExpr = `between(t,${ov.outStart.toFixed(3)},${ov.outEnd.toFixed(3)})`;
+      filterParts.push(`[${inputIdx}:v]scale=${targetW}:-2[${scaledLabel}]`);
+      filterParts.push(
+        `[${currentVideoLabel}][${scaledLabel}]overlay=x='${xExpr}':y='${yExpr}':enable='${enableExpr}'[${nextLabel}]`
+      );
+      currentVideoLabel = nextLabel;
+    });
 
     const audioPost: string[] = [];
     if (opts.audio.denoise) {
@@ -439,42 +546,39 @@ export async function renderTimelineToMp4(opts: RenderOptions): Promise<{
     const crf = opts.resolution === "4k" ? "20" : opts.resolution === "1080p" ? "21" : "23";
     const preset = "veryfast";
 
-    await execFileAsync(
-      "ffmpeg",
-      [
-        "-y",
-        "-threads",
-        "2",
-        "-i",
-        opts.sourcePath,
-        "-filter_complex",
-        filterParts.join(";"),
-        "-filter_complex_threads",
-        "1",
-        "-map",
-        "[vout]",
-        "-map",
-        "[aout]",
-        "-c:v",
-        "libx264",
-        "-preset",
-        preset,
-        "-threads",
-        "2",
-        "-crf",
-        crf,
-        "-movflags",
-        "+faststart",
-        "-c:a",
-        "aac",
-        "-b:a",
-        opts.resolution === "4k" ? "192k" : "160k",
-        "-ar",
-        "44100",
-        outputPath,
-      ],
-      { maxBuffer: 1024 * 1024 * 32 }
+    const ffmpegArgs = ["-y", "-threads", "2", "-i", opts.sourcePath];
+    for (const ov of imageOverlays) {
+      ffmpegArgs.push("-i", ov.filePath);
+    }
+    ffmpegArgs.push(
+      "-filter_complex",
+      filterParts.join(";"),
+      "-filter_complex_threads",
+      "1",
+      "-map",
+      "[vout]",
+      "-map",
+      "[aout]",
+      "-c:v",
+      "libx264",
+      "-preset",
+      preset,
+      "-threads",
+      "2",
+      "-crf",
+      crf,
+      "-movflags",
+      "+faststart",
+      "-c:a",
+      "aac",
+      "-b:a",
+      opts.resolution === "4k" ? "192k" : "160k",
+      "-ar",
+      "44100",
+      outputPath
     );
+
+    await execFileAsync("ffmpeg", ffmpegArgs, { maxBuffer: 1024 * 1024 * 32 });
 
     const stat = await fs.stat(outputPath);
     const outDuration = active.reduce(

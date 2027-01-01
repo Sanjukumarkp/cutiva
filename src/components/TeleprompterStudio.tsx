@@ -225,7 +225,7 @@ export function TeleprompterStudio() {
             />
           )}
 
-          {!cameraReady && !recordedUrl && (
+          {!cameraReady && !recordedUrl && !scrolling && (
             <div className="tele-permission-card">
               <Camera size={24} color="var(--amber)" style={{ margin: "0 auto 8px" }} />
               <div style={{ fontWeight: 600, marginBottom: 6 }}>
@@ -235,7 +235,11 @@ export function TeleprompterStudio() {
                 {cameraError ||
                   "Your teleprompter script floats near the top lens so your eye line looks natural."}
               </p>
-              <button type="button" className="btn btn-primary btn-sm" onClick={() => void startCamera()}>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm touch-btn"
+                onClick={() => void startCamera()}
+              >
                 <Video size={14} />
                 Enable Camera &amp; Mic
               </button>
@@ -356,21 +360,16 @@ export function TeleprompterStudio() {
       </section>
 
       <aside className="panel-card">
-        <div>
-          <h1 style={{ fontSize: 18, fontWeight: 700, marginBottom: 4 }}>
-            Teleprompter Studio
-          </h1>
-          <p style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
-            Scripts recorded here automatically attach to your project for tighter
-            retake detection and accurate product spelling in captions.
-          </p>
+        <div className="tele-side-head">
+          <h1 style={{ fontSize: 17, fontWeight: 700 }}>Teleprompter</h1>
+          <span className="badge badge-neutral">Script auto-attaches</span>
         </div>
 
         <div className="field">
           <label htmlFor="tele-title">Take Title</label>
           <input
             id="tele-title"
-            className="input"
+            className="input touch-input"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
           />
@@ -381,7 +380,7 @@ export function TeleprompterStudio() {
           <textarea
             id="tele-script"
             className="textarea"
-            style={{ minHeight: 170 }}
+            style={{ minHeight: 160 }}
             value={script}
             onChange={(e) => setScript(e.target.value)}
           />
@@ -421,7 +420,7 @@ export function TeleprompterStudio() {
           <label htmlFor="tele-preset">Auto-Edit Preset After Recording</label>
           <select
             id="tele-preset"
-            className="select"
+            className="select touch-input"
             value={presetId}
             onChange={(e) => setPresetId(e.target.value)}
           >
@@ -434,7 +433,7 @@ export function TeleprompterStudio() {
         </div>
 
         <div style={{ borderTop: "1px solid var(--border)", paddingTop: 14 }}>
-          <label className="btn btn-secondary btn-sm" style={{ width: "100%", cursor: "pointer" }}>
+          <label className="btn btn-secondary btn-sm touch-btn" style={{ width: "100%", cursor: "pointer" }}>
             <Upload size={14} />
             Or Import Recorded Take w/ This Script
             <input

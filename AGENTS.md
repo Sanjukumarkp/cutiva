@@ -30,3 +30,4 @@ Upgrade reminders emitted by this project's installed Next.js CLI during `next d
 4. **Cut aggressiveness modes:** Expose `Conservative` (long pauses only), `Balanced` (pauses + fillers), and `Tight` (pauses + fillers + retakes) before rendering.
 5. **Avoid cost creep:** Prefer Cloudflare Workers + R2 (zero video egress fees) and client-side/local FFmpeg processing over expensive always-on hosting (like Fly.io or unmanaged cloud GPU tiers). Note that `render.yaml` / `Dockerfile` currently exist—flag any bandwidth or transcoding cost risks.
 6. **Testing before shipping:** Never modify the cut-planner prompt or trimming logic without running tests against sample messy videos (retakes, background noise, silent B-roll).
+7. **UI/UX Quality Agent:** All UI/component edits must pass `.agents/rules/ui-ux-agent.md` visual verification at `390×844` (mobile) and `1280×720` (desktop) before finishing.

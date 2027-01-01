@@ -9,6 +9,7 @@ export const PROXIES_DIR = path.join(MEDIA_DIR, "proxies");
 export const AUDIO_DIR = path.join(MEDIA_DIR, "audio");
 export const THUMBS_DIR = path.join(MEDIA_DIR, "thumbs");
 export const EXPORTS_DIR = path.join(MEDIA_DIR, "exports");
+export const OVERLAYS_DIR = path.join(MEDIA_DIR, "overlays");
 
 const PROJECTS_FILE = path.join(DATA_DIR, "projects.json");
 const BATCHES_FILE = path.join(DATA_DIR, "batches.json");
@@ -30,6 +31,7 @@ export async function ensureDataDirs(): Promise<void> {
     fs.mkdir(AUDIO_DIR, { recursive: true }),
     fs.mkdir(THUMBS_DIR, { recursive: true }),
     fs.mkdir(EXPORTS_DIR, { recursive: true }),
+    fs.mkdir(OVERLAYS_DIR, { recursive: true }),
   ]);
 }
 

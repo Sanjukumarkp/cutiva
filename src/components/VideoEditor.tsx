@@ -5,9 +5,12 @@ import {
   ArrowLeft,
   Captions,
   Check,
+  ChevronDown,
+  ChevronUp,
   Download,
   FileText,
   Flame,
+  ImagePlus,
   Loader2,
   Pause,
   Play,
@@ -18,6 +21,7 @@ import {
   ShieldAlert,
   Sparkles,
   Subtitles,
+  Trash2,
   Undo2,
   Volume2,
   VolumeX,
@@ -39,6 +43,7 @@ import {
   AspectRatio,
   CutMode,
   HighlightClip,
+  OverlayItem,
   PlanTier,
   ProjectRecord,
   Resolution,
@@ -46,8 +51,20 @@ import {
   TimelineState,
 } from "@/lib/types";
 
-type LeftTab = "transcript" | "autocut" | "captions";
-type MobileTab = "preview" | "autocut" | "transcript" | "captions" | "agent";
+type LeftTab = "transcript" | "autocut" | "captions" | "overlays";
+type MobileTab = "preview" | "autocut" | "transcript" | "overlays" | "captions" | "agent";
+
+const QUICK_SYMBOLS = [
+  { glyph: "★", label: "Star" },
+  { glyph: "✓", label: "Check" },
+  { glyph: "→", label: "Arrow Right" },
+  { glyph: "↑", label: "Arrow Up" },
+  { glyph: "↓", label: "Arrow Down" },
+  { glyph: "♥", label: "Heart" },
+  { glyph: "NEW", label: "NEW badge" },
+  { glyph: "SALE", label: "SALE badge" },
+  { glyph: "TIP", label: "TIP badge" },
+];
 
 function buildPreviewCaptionChunk(
   timeline: TimelineState,
@@ -104,6 +121,13 @@ export function VideoEditor({ projectId }: { projectId: string }) {
   const [editingWordDraft, setEditingWordDraft] = useState("");
   const [findText, setFindText] = useState("");
   const [replaceText, setReplaceText] = useState("");
+
+  // AI Cut & Overlay UI state
+  const [showCutAdvanced, setShowCutAdvanced] = useState(false);
+  const [selectedOverlayId, setSelectedOverlayId] = useState<string | null>(null);
+  const [overlayUploading, setOverlayUploading] = useState(false);
+  const [overlayError, setOverlayError] = useState("");
+  const overlayInputRef = useRef<HTMLInputElement>(null);
 
   // Export modal
   const [exportOpen, setExportOpen] = useState(false);
@@ -502,6 +526,82 @@ export function VideoEditor({ projectId }: { projectId: string }) {
     }
   };
 
+  const overlays = useMemo(() => timeline?.overlays ?? [], [timeline]);
+  const selectedOverlay = useMemo(
+    () => overlays.find((o) => o.id === selectedOverlayId) ?? overlays[0] ?? null,
+    [overlays, selectedOverlayId]
+  );
+
+  const addSymbolOverlay = (glyph: string, label: string) => {
+    if (!timeline) return;
+    const item: OverlayItem = {
+      id: `ov_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      type: "symbol",
+      srcOrGlyph: glyph,
+      label,
+      x: 0.5,
+      y: 0.22,
+      scale: glyph.length > 1 ? 0.65 : 1.0,
+      start: 0,
+      end: Number(Math.max(0.5, timeline.duration).toFixed(2)),
+    };
+    commitTimeline({ ...timeline, overlays: [...overlays, item] });
+    setSelectedOverlayId(item.id);
+    showToast(`Added ${label} overlay`);
+  };
+
+  const handleOverlayUpload = async (file: File | null) => {
+    if (!file || !timeline) return;
+    setOverlayUploading(true);
+    setOverlayError("");
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await fetch(`/api/projects/${projectId}/overlay`, {
+        method: "POST",
+        body: fd,
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setOverlayError(data.error ?? "Overlay upload failed.");
+        return;
+      }
+      const item: OverlayItem = {
+        id: `ov_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        type: "image",
+        srcOrGlyph: data.url,
+        label: data.label || file.name,
+        x: 0.5,
+        y: 0.22,
+        scale: 0.32,
+        start: 0,
+        end: Number(Math.max(0.5, timeline.duration).toFixed(2)),
+      };
+      commitTimeline({ ...timeline, overlays: [...overlays, item] });
+      setSelectedOverlayId(item.id);
+      showToast("Image overlay added");
+    } catch {
+      setOverlayError("Network error uploading overlay image.");
+    } finally {
+      setOverlayUploading(false);
+    }
+  };
+
+  const updateOverlay = (id: string, patch: Partial<OverlayItem>) => {
+    if (!timeline) return;
+    const next = overlays.map((o) => (o.id === id ? { ...o, ...patch } : o));
+    commitTimeline({ ...timeline, overlays: next });
+  };
+
+  const removeOverlay = (id: string) => {
+    if (!timeline) return;
+    const next = overlays.filter((o) => o.id !== id);
+    commitTimeline({ ...timeline, overlays: next });
+    if (selectedOverlayId === id) {
+      setSelectedOverlayId(next[0]?.id ?? null);
+    }
+  };
+
   const activeCaption = useMemo(
     () => (timeline ? buildPreviewCaptionChunk(timeline, currentTime) : null),
     [timeline, currentTime]
@@ -644,7 +744,10 @@ export function VideoEditor({ projectId }: { projectId: string }) {
         {/* Left Inspector */}
         <aside
           className={`editor-pane editor-pane-left${
-            mobileTab === "autocut" || mobileTab === "transcript" || mobileTab === "captions"
+            mobileTab === "autocut" ||
+            mobileTab === "transcript" ||
+            mobileTab === "captions" ||
+            mobileTab === "overlays"
               ? " mobile-visible"
               : ""
           }`}
@@ -664,7 +767,15 @@ export function VideoEditor({ projectId }: { projectId: string }) {
               onClick={() => setLeftTab("transcript")}
             >
               <FileText size={14} />
-              Transcript
+              Script
+            </button>
+            <button
+              type="button"
+              className={`pane-tab${leftTab === "overlays" ? " active" : ""}`}
+              onClick={() => setLeftTab("overlays")}
+            >
+              <ImagePlus size={14} />
+              Overlay
             </button>
             <button
               type="button"
@@ -681,90 +792,46 @@ export function VideoEditor({ projectId }: { projectId: string }) {
               <>
                 <div className="ctrl-group">
                   <div className="ctrl-group-title">
-                    <span>Dead-Space &amp; Auto-Cut</span>
+                    <span>AI Cut</span>
                     <span className="badge badge-neutral">
-                      {timeline.silences.length} pauses
+                      {timeline.silences.length} pause{timeline.silences.length === 1 ? "" : "s"}
                     </span>
                   </div>
 
-                  <div className="field">
-                    <label>Cut Mode</label>
-                    <div
-                      className="segmented"
-                      style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", width: "100%" }}
-                      role="group"
-                      aria-label="Cut aggressiveness mode"
-                    >
-                      {(["conservative", "balanced", "tight"] as CutMode[]).map((mode) => {
-                        const active = (timeline.autoCut.cutMode ?? "balanced") === mode;
-                        return (
-                          <button
-                            key={mode}
-                            type="button"
-                            id={`cut-mode-${mode}`}
-                            className={active ? "active" : ""}
-                            onClick={() =>
-                              setTimeline({
-                                ...timeline,
-                                autoCut: {
-                                  ...timeline.autoCut,
-                                  ...getCutModeSettings(mode),
-                                },
-                              })
-                            }
-                          >
-                            {CUT_MODE_PRESETS[mode].label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
-                      {CUT_MODE_PRESETS[timeline.autoCut.cutMode ?? "balanced"].description}
-                    </span>
+                  <div className="cut-mode-pills" role="group" aria-label="Cut aggressiveness mode">
+                    {(
+                      [
+                        { mode: "conservative" as CutMode, label: "Light" },
+                        { mode: "balanced" as CutMode, label: "Balanced" },
+                        { mode: "tight" as CutMode, label: "Tight" },
+                      ] as const
+                    ).map(({ mode, label }) => {
+                      const active = (timeline.autoCut.cutMode ?? "balanced") === mode;
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          id={`cut-mode-${mode}`}
+                          className={`cut-pill touch-btn${active ? " active" : ""}`}
+                          onClick={() =>
+                            setTimeline({
+                              ...timeline,
+                              autoCut: {
+                                ...timeline.autoCut,
+                                ...getCutModeSettings(mode),
+                              },
+                            })
+                          }
+                        >
+                          <Scissors size={13} />
+                          <span>{label}</span>
+                        </button>
+                      );
+                    })}
                   </div>
 
-                  <div className="range-row">
-                    <div className="range-label">
-                      <span>Silence threshold</span>
-                      <span>{timeline.autoCut.silenceThresholdSec.toFixed(2)}s</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0.2}
-                      max={1.2}
-                      step={0.05}
-                      value={timeline.autoCut.silenceThresholdSec}
-                      onChange={(e) =>
-                        setTimeline({
-                          ...timeline,
-                          autoCut: {
-                            ...timeline.autoCut,
-                            silenceThresholdSec: Number(e.target.value),
-                          },
-                        })
-                      }
-                    />
-                  </div>
-
-                  <div className="range-label">
-                    <span>Speech safety padding</span>
-                    <span>
-                      -{timeline.autoCut.startPaddingMs ?? 120}ms / +{timeline.autoCut.endPaddingMs ?? 200}ms
-                    </span>
-                  </div>
-
-                  <label
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 8,
-                      cursor: "pointer",
-                      fontSize: 12.5,
-                      color: "var(--text-secondary)",
-                    }}
-                  >
-                    <span style={{ display: "flex", alignItems: "center", gap: 7 }}>
+                  <label className="toggle-row">
+                    <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
                       <input
                         id="toggle-preserve-broll"
                         type="checkbox"
@@ -781,12 +848,98 @@ export function VideoEditor({ projectId }: { projectId: string }) {
                       />
                       Preserve B-Roll
                     </span>
-                    <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                    <span className="row-meta">
                       {timeline.bRollRanges?.length
-                        ? `${timeline.bRollRanges.length} detected`
-                        : "Scene guard"}
+                        ? `${timeline.bRollRanges.length} found`
+                        : "On"}
                     </span>
                   </label>
+
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm advanced-toggle touch-btn"
+                    aria-expanded={showCutAdvanced}
+                    onClick={() => setShowCutAdvanced((s) => !s)}
+                  >
+                    <span>Advanced</span>
+                    {showCutAdvanced ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                  </button>
+
+                  {showCutAdvanced && (
+                    <div className="advanced-drawer">
+                      <span className="row-meta">
+                        {CUT_MODE_PRESETS[timeline.autoCut.cutMode ?? "balanced"].description}
+                      </span>
+                      <div className="range-row">
+                        <div className="range-label">
+                          <span>Silence threshold</span>
+                          <span>{timeline.autoCut.silenceThresholdSec.toFixed(2)}s</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.2}
+                          max={1.2}
+                          step={0.05}
+                          value={timeline.autoCut.silenceThresholdSec}
+                          onChange={(e) =>
+                            setTimeline({
+                              ...timeline,
+                              autoCut: {
+                                ...timeline.autoCut,
+                                silenceThresholdSec: Number(e.target.value),
+                              },
+                            })
+                          }
+                        />
+                      </div>
+
+                      <div className="range-row">
+                        <div className="range-label">
+                          <span>Start padding</span>
+                          <span>-{timeline.autoCut.startPaddingMs ?? 120}ms</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={400}
+                          step={20}
+                          value={timeline.autoCut.startPaddingMs ?? 120}
+                          onChange={(e) =>
+                            setTimeline({
+                              ...timeline,
+                              autoCut: {
+                                ...timeline.autoCut,
+                                startPaddingMs: Number(e.target.value),
+                              },
+                            })
+                          }
+                        />
+                      </div>
+
+                      <div className="range-row">
+                        <div className="range-label">
+                          <span>End padding</span>
+                          <span>+{timeline.autoCut.endPaddingMs ?? 200}ms</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={450}
+                          step={20}
+                          value={timeline.autoCut.endPaddingMs ?? 200}
+                          onChange={(e) =>
+                            setTimeline({
+                              ...timeline,
+                              autoCut: {
+                                ...timeline.autoCut,
+                                endPaddingMs: Number(e.target.value),
+                              },
+                            })
+                          }
+                        />
+                      </div>
+                    </div>
+                  )}
 
                   {agentWarning && (
                     <div
@@ -1233,12 +1386,221 @@ export function VideoEditor({ projectId }: { projectId: string }) {
 
                   <a
                     href={`/api/projects/${project.id}/srt`}
-                    className="btn btn-secondary btn-sm"
+                    className="btn btn-secondary btn-sm touch-btn"
                   >
                     <Subtitles size={13} />
                     Download Synced SRT
                   </a>
                 </div>
+              </>
+            )}
+
+            {leftTab === "overlays" && (
+              <>
+                <div className="ctrl-group">
+                  <div className="ctrl-group-title">
+                    <span>Image Overlay</span>
+                    <span className="badge badge-neutral">PNG · JPG · WebP</span>
+                  </div>
+                  <input
+                    ref={overlayInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    hidden
+                    onChange={(e) => {
+                      const f = e.target.files?.[0] ?? null;
+                      void handleOverlayUpload(f);
+                      e.target.value = "";
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-primary touch-btn"
+                    id="btn-upload-overlay"
+                    disabled={overlayUploading}
+                    onClick={() => overlayInputRef.current?.click()}
+                  >
+                    {overlayUploading ? (
+                      <>
+                        <Loader2 size={15} />
+                        Uploading…
+                      </>
+                    ) : (
+                      <>
+                        <ImagePlus size={15} />
+                        Upload Image Overlay
+                      </>
+                    )}
+                  </button>
+                  {overlayError && <div className="inline-alert error">{overlayError}</div>}
+                </div>
+
+                <div className="ctrl-group">
+                  <div className="ctrl-group-title">
+                    <span>Symbols &amp; Badges</span>
+                  </div>
+                  <div className="symbol-grid">
+                    {QUICK_SYMBOLS.map((sym) => (
+                      <button
+                        key={sym.glyph}
+                        type="button"
+                        className="symbol-chip touch-btn"
+                        aria-label={`Add ${sym.label}`}
+                        onClick={() => addSymbolOverlay(sym.glyph, sym.label)}
+                      >
+                        {sym.glyph}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {overlays.length > 0 && (
+                  <div className="ctrl-group">
+                    <div className="ctrl-group-title">
+                      <span>Active Overlays ({overlays.length})</span>
+                    </div>
+                    <div className="table-list">
+                      {overlays.map((ov) => (
+                        <div
+                          key={ov.id}
+                          className={`list-row overlay-row${
+                            selectedOverlay?.id === ov.id ? " active" : ""
+                          }`}
+                          onClick={() => setSelectedOverlayId(ov.id)}
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") setSelectedOverlayId(ov.id);
+                          }}
+                        >
+                          <div className="row-lead min-w-0">
+                            {ov.type === "image" ? (
+                              <img
+                                src={ov.srcOrGlyph}
+                                alt={ov.label ?? "Overlay"}
+                                className="overlay-thumb"
+                              />
+                            ) : (
+                              <span className="overlay-glyph-badge">{ov.srcOrGlyph}</span>
+                            )}
+                            <div className="min-w-0">
+                              <div className="clamp-2 row-title">
+                                {ov.label ?? (ov.type === "image" ? "Image" : ov.srcOrGlyph)}
+                              </div>
+                              <div className="row-meta">
+                                {ov.start.toFixed(1)}s → {ov.end.toFixed(1)}s
+                              </div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-icon touch-icon"
+                            aria-label="Delete overlay"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              removeOverlay(ov.id);
+                            }}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+
+                    {selectedOverlay && (
+                      <div className="overlay-controls">
+                        <div className="range-row">
+                          <div className="range-label">
+                            <span>Horizontal (X)</span>
+                            <span>{Math.round(selectedOverlay.x * 100)}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.05}
+                            max={0.95}
+                            step={0.01}
+                            value={selectedOverlay.x}
+                            onChange={(e) =>
+                              updateOverlay(selectedOverlay.id, { x: Number(e.target.value) })
+                            }
+                          />
+                        </div>
+                        <div className="range-row">
+                          <div className="range-label">
+                            <span>Vertical (Y)</span>
+                            <span>{Math.round(selectedOverlay.y * 100)}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.05}
+                            max={0.95}
+                            step={0.01}
+                            value={selectedOverlay.y}
+                            onChange={(e) =>
+                              updateOverlay(selectedOverlay.id, { y: Number(e.target.value) })
+                            }
+                          />
+                        </div>
+                        <div className="range-row">
+                          <div className="range-label">
+                            <span>Scale</span>
+                            <span>{Math.round(selectedOverlay.scale * 100)}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={selectedOverlay.type === "image" ? 0.12 : 0.4}
+                            max={selectedOverlay.type === "image" ? 0.9 : 2.0}
+                            step={0.02}
+                            value={selectedOverlay.scale}
+                            onChange={(e) =>
+                              updateOverlay(selectedOverlay.id, { scale: Number(e.target.value) })
+                            }
+                          />
+                        </div>
+                        <div className="batch-preset-row">
+                          <div className="field min-w-0">
+                            <label htmlFor="ov-start">Start (s)</label>
+                            <input
+                              id="ov-start"
+                              type="number"
+                              min={0}
+                              max={dur}
+                              step={0.1}
+                              className="input touch-input"
+                              value={selectedOverlay.start}
+                              onChange={(e) => {
+                                const val = Math.max(0, Math.min(dur, Number(e.target.value) || 0));
+                                updateOverlay(selectedOverlay.id, {
+                                  start: Number(val.toFixed(2)),
+                                  end: Math.max(val + 0.1, selectedOverlay.end),
+                                });
+                              }}
+                            />
+                          </div>
+                          <div className="field min-w-0">
+                            <label htmlFor="ov-end">End (s)</label>
+                            <input
+                              id="ov-end"
+                              type="number"
+                              min={0.1}
+                              max={dur}
+                              step={0.1}
+                              className="input touch-input"
+                              value={selectedOverlay.end}
+                              onChange={(e) => {
+                                const val = Math.max(
+                                  selectedOverlay.start + 0.1,
+                                  Math.min(dur, Number(e.target.value) || dur)
+                                );
+                                updateOverlay(selectedOverlay.id, { end: Number(val.toFixed(2)) });
+                              }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </>
             )}
           </div>
@@ -1300,6 +1662,39 @@ export function VideoEditor({ projectId }: { projectId: string }) {
                 </span>
               </div>
             )}
+
+            {overlays
+              .filter((ov) => currentTime >= ov.start && currentTime <= ov.end)
+              .map((ov) => {
+                const isSelected = selectedOverlay?.id === ov.id;
+                const isBadge = ov.type === "symbol" && ov.srcOrGlyph.length > 1;
+                return (
+                  <div
+                    key={ov.id}
+                    className={`live-overlay-item${isSelected ? " selected" : ""}`}
+                    style={{
+                      left: `${ov.x * 100}%`,
+                      top: `${ov.y * 100}%`,
+                      width: ov.type === "image" ? `${Math.round(ov.scale * 100)}%` : undefined,
+                    }}
+                  >
+                    {ov.type === "image" ? (
+                      <img
+                        src={ov.srcOrGlyph}
+                        alt={ov.label ?? "Overlay"}
+                        style={{ width: "100%", height: "auto", display: "block", borderRadius: 6 }}
+                      />
+                    ) : (
+                      <span
+                        className={isBadge ? "live-overlay-badge" : "live-overlay-glyph"}
+                        style={{ fontSize: `${Math.max(16, Math.round(28 * ov.scale))}px` }}
+                      >
+                        {ov.srcOrGlyph}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
 
             {showSafeZone && (
               <div className="safezone-overlay">
@@ -1572,7 +1967,7 @@ export function VideoEditor({ projectId }: { projectId: string }) {
           }}
         >
           <Wand2 size={16} />
-          <span>AI Cut</span>
+          <span>Cut</span>
         </button>
         <button
           type="button"
@@ -1585,6 +1980,18 @@ export function VideoEditor({ projectId }: { projectId: string }) {
         >
           <FileText size={16} />
           <span>Script</span>
+        </button>
+        <button
+          type="button"
+          id="mobile-tab-overlays"
+          className={`mobile-editor-tab${mobileTab === "overlays" ? " active" : ""}`}
+          onClick={() => {
+            setLeftTab("overlays");
+            setMobileTab("overlays");
+          }}
+        >
+          <ImagePlus size={16} />
+          <span>Overlay</span>
         </button>
         <button
           type="button"

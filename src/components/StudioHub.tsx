@@ -3,23 +3,40 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  Archive,
+  ArrowDown,
   ArrowRight,
+  ArrowUp,
+  CheckCircle2,
+  Download,
   Film,
   Layers,
   Loader2,
   Mic,
   Scissors,
+  Sparkles,
+  Subtitles,
   Trash2,
   Upload,
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { BRAND_PRESETS, computeOutputDuration, formatTime } from "@/lib/presets";
-import { ProjectRecord } from "@/lib/types";
+import {
+  BRAND_PRESETS,
+  computeOutputDuration,
+  formatBytes,
+  formatTime,
+} from "@/lib/presets";
+import { BatchJob, PlanTier, ProjectRecord, Resolution } from "@/lib/types";
+
+type HubTab = "clips" | "merged";
 
 export function StudioHub() {
   const router = useRouter();
+  const [hubTab, setHubTab] = useState<HubTab>("clips");
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
+  const [batches, setBatches] = useState<BatchJob[]>([]);
+  const [planTier, setPlanTier] = useState<PlanTier>("pro");
   const [loading, setLoading] = useState(true);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -29,14 +46,56 @@ export function StudioHub() {
   const [title, setTitle] = useState("");
   const [script, setScript] = useState("");
   const [presetId, setPresetId] = useState("ugc_snappy");
+  const [exportResByBatch, setExportResByBatch] = useState<Record<string, Resolution>>({});
+  const [exportingError, setExportingError] = useState<Record<string, string>>({});
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const loadProjects = async () => {
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("tab") === "merged") {
+      setHubTab("merged");
+    }
+  }, []);
+
+  const loadData = async () => {
     try {
-      const res = await fetch("/api/projects");
-      if (res.ok) {
-        const data = await res.json();
+      const [pRes, bRes, sRes] = await Promise.all([
+        fetch("/api/projects"),
+        fetch("/api/batches"),
+        fetch("/api/settings"),
+      ]);
+      if (pRes.ok) {
+        const data = await pRes.json();
         setProjects(data.projects ?? []);
+      }
+      if (bRes.ok) {
+        const bData = await bRes.json();
+        setBatches((prev) => {
+          const incoming: BatchJob[] = bData.batches ?? [];
+          return incoming.map((b) => {
+            const existing = prev.find((p) => p.id === b.id);
+            if (
+              existing &&
+              b.status === "completed" &&
+              b.exportStatus !== "exporting" &&
+              existing.items.length === b.items.length &&
+              existing.items.every((ei) =>
+                b.items.some((bi) => bi.projectId === ei.projectId)
+              )
+            ) {
+              const byId = new Map(b.items.map((bi) => [bi.projectId, bi]));
+              return {
+                ...b,
+                items: existing.items.map((ei) => byId.get(ei.projectId) ?? ei),
+              };
+            }
+            return b;
+          });
+        });
+      }
+      if (sRes.ok) {
+        const sData = await sRes.json();
+        if (sData?.settings?.planTier) setPlanTier(sData.settings.planTier);
       }
     } finally {
       setLoading(false);
@@ -44,8 +103,23 @@ export function StudioHub() {
   };
 
   useEffect(() => {
-    void loadProjects();
+    void loadData();
   }, []);
+
+  // Poll while any batch is processing or merging
+  useEffect(() => {
+    const active = batches.some(
+      (b) =>
+        b.status === "queued" ||
+        b.status === "processing" ||
+        b.exportStatus === "exporting"
+    );
+    if (!active) return;
+    const id = setInterval(() => {
+      void loadData();
+    }, 1800);
+    return () => clearInterval(id);
+  }, [batches]);
 
   const handleFilePick = (file: File | null) => {
     if (!file) return;
@@ -92,207 +166,469 @@ export function StudioHub() {
     }
   };
 
+  const moveBatchItem = (batchId: string, index: number, delta: -1 | 1) => {
+    setBatches((prev) =>
+      prev.map((b) => {
+        if (b.id !== batchId) return b;
+        const nextIndex = index + delta;
+        if (nextIndex < 0 || nextIndex >= b.items.length) return b;
+        const items = [...b.items];
+        const [moved] = items.splice(index, 1);
+        items.splice(nextIndex, 0, moved);
+        return { ...b, items };
+      })
+    );
+  };
+
+  const triggerBatchExport = async (batch: BatchJob, mode: "merge" | "zip") => {
+    const resChoice = exportResByBatch[batch.id] ?? batch.targetResolution;
+    setExportingError((prev) => ({ ...prev, [batch.id]: "" }));
+    try {
+      const res = await fetch(`/api/batches/${batch.id}/export`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          resolution: resChoice,
+          burnCaptions: true,
+          mode,
+          projectOrder: batch.items.map((i) => i.projectId),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setExportingError((prev) => ({
+          ...prev,
+          [batch.id]: data.error ?? "Failed to start export.",
+        }));
+        return;
+      }
+      setBatches((prev) =>
+        prev.map((b) =>
+          b.id === batch.id
+            ? {
+                ...b,
+                exportMode: mode,
+                exportStatus: "exporting",
+                exportProgress: 5,
+                exportMessage:
+                  mode === "merge"
+                    ? `Merging into 1 ${resChoice.toUpperCase()} video...`
+                    : `Bundling ${resChoice.toUpperCase()} ZIP...`,
+              }
+            : b
+        )
+      );
+    } catch {
+      setExportingError((prev) => ({
+        ...prev,
+        [batch.id]: "Network error starting export.",
+      }));
+    }
+  };
+
   return (
     <div className="page-container">
-      <div className="hub-header">
-        <div>
-          <h1 className="hub-title">Creator Studio</h1>
-          <p className="hub-subtitle">
-            Turn raw talking-head UGC and affiliate clips into punchy, captioned
-            shorts with auto-cut, dead-space removal, highlights, and 4K
-            watermark-free exports.
-          </p>
+      <div className="hub-header compact-header">
+        <div className="min-w-0">
+          <h1 className="hub-title">Projects</h1>
+          <div className="chip-row">
+            <span className="badge badge-neutral">
+              <Scissors size={11} /> Auto-Cut
+            </span>
+            <span className="badge badge-neutral">
+              <Layers size={11} /> Batch Merge
+            </span>
+            <span className="badge badge-amber">
+              <Sparkles size={11} /> 4K Ready
+            </span>
+          </div>
         </div>
-        <div className="hub-actions">
-          <Link href="/teleprompter" className="btn btn-secondary" id="hub-teleprompter-btn">
-            <Mic size={15} />
-            Record w/ Teleprompter
-          </Link>
-          <button
-            type="button"
-            className="btn btn-primary"
-            id="hub-upload-btn"
-            onClick={() => setUploadOpen(true)}
-          >
-            <Upload size={15} />
-            New Video
-          </button>
-        </div>
-      </div>
-
-      <div className="quick-strip">
         <button
           type="button"
-          className="action-tile"
-          id="tile-new-upload"
+          className="btn btn-primary touch-btn"
+          id="hub-upload-btn"
           onClick={() => setUploadOpen(true)}
         >
-          <span className="action-tile-icon">
-            <Scissors size={18} />
-          </span>
-          <div>
-            <h3>Auto-Cut Single Clip</h3>
-            <p>
-              Upload raw footage. FFmpeg strips dead air, scores viral hooks, and
-              syncs animated captions.
-            </p>
-          </div>
+          <Upload size={15} />
+          New Video
         </button>
-
-        <Link href="/batch" className="action-tile" id="tile-batch-edit">
-          <span className="action-tile-icon">
-            <Layers size={18} />
-          </span>
-          <div>
-            <h3>Batch Edit (Up to 10)</h3>
-            <p>
-              Drop up to 10 affiliate clips with one Brand Preset and process them
-              concurrently.
-            </p>
-          </div>
-        </Link>
-
-        <Link href="/teleprompter" className="action-tile" id="tile-teleprompter">
-          <span className="action-tile-icon">
-            <Mic size={18} />
-          </span>
-          <div>
-            <h3>Teleprompter Recorder</h3>
-            <p>
-              Read scripts right next to the camera lens. Your script auto-syncs
-              for sharper cuts & captions.
-            </p>
-          </div>
-        </Link>
       </div>
 
-      <div className="section-bar">
-        <h2>Your Projects ({projects.length})</h2>
-        <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-          Click any clip to open the AI timeline &amp; transcript editor
-        </span>
+      {/* Clips / Merged Tabs */}
+      <div className="hub-tabs" role="tablist" aria-label="Projects view">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={hubTab === "clips"}
+          id="hub-tab-clips"
+          className={`hub-tab touch-btn${hubTab === "clips" ? " active" : ""}`}
+          onClick={() => setHubTab("clips")}
+        >
+          <Film size={15} />
+          <span>Clips ({projects.length})</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={hubTab === "merged"}
+          id="hub-tab-merged"
+          className={`hub-tab touch-btn${hubTab === "merged" ? " active" : ""}`}
+          onClick={() => setHubTab("merged")}
+        >
+          <Layers size={15} />
+          <span>Merged ({batches.length})</span>
+        </button>
       </div>
 
       {loading ? (
-        <div
-          style={{
-            padding: 48,
-            textAlign: "center",
-            color: "var(--text-muted)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            gap: 8,
-          }}
-        >
-          <Loader2 size={16} className="animate-spin" />
-          Loading studio projects...
+        <div className="loading-state">
+          <Loader2 size={16} />
+          Loading projects...
         </div>
-      ) : projects.length === 0 ? (
-        <div className="panel-card" style={{ alignItems: "center", padding: 48, textAlign: "center" }}>
-          <Film size={28} color="var(--amber)" />
-          <h3>No projects yet</h3>
-          <p style={{ color: "var(--text-muted)", maxWidth: 380 }}>
-            Upload your first talking-head clip or record with the built-in
-            teleprompter to get started.
-          </p>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => setUploadOpen(true)}
-          >
-            <Upload size={15} />
-            Upload Video
-          </button>
+      ) : hubTab === "clips" ? (
+        projects.length === 0 ? (
+          <div className="panel-card empty-state">
+            <Film size={28} color="var(--amber)" />
+            <h3>No clips yet</h3>
+            <div className="hub-actions" style={{ justifyContent: "center" }}>
+              <button
+                type="button"
+                className="btn btn-primary touch-btn"
+                onClick={() => setUploadOpen(true)}
+              >
+                <Upload size={15} />
+                Upload Video
+              </button>
+              <Link href="/teleprompter" className="btn btn-secondary touch-btn">
+                <Mic size={15} />
+                Record
+              </Link>
+            </div>
+          </div>
+        ) : (
+          <div className="projects-grid">
+            {projects.map((p) => {
+              const rawDur = p.timeline.duration;
+              const outDur = computeOutputDuration(p.timeline.segments);
+              const savedPct =
+                rawDur > 0 && outDur < rawDur - 0.1
+                  ? Math.round(((rawDur - outDur) / rawDur) * 100)
+                  : 0;
+              const exportCount = p.exports.length;
+
+              return (
+                <article key={p.id} className="project-card" id={`project-${p.id}`}>
+                  <Link href={`/editor/${p.id}`} className="project-thumb-wrap">
+                    <img
+                      src={p.thumbnailUrl}
+                      alt={p.title}
+                      className="project-thumb"
+                      loading="lazy"
+                    />
+                    <div className="project-thumb-overlay">
+                      <span className="project-duration-pill">
+                        {formatTime(outDur)}
+                        {savedPct > 0 ? ` (-${savedPct}%)` : ""}
+                      </span>
+                      <span
+                        className={`badge ${
+                          p.sourceType === "demo"
+                            ? "badge-amber"
+                            : p.sourceType === "teleprompter"
+                              ? "badge-emerald"
+                              : "badge-neutral"
+                        }`}
+                      >
+                        {p.sourceType === "demo"
+                          ? "Demo"
+                          : p.sourceType === "teleprompter"
+                            ? "Record"
+                            : "Upload"}
+                      </span>
+                    </div>
+                  </Link>
+
+                  <div className="project-body">
+                    <Link href={`/editor/${p.id}`} className="project-title">
+                      {p.title}
+                    </Link>
+                    <div className="project-meta">
+                      <span>{p.timeline.exportConfig.aspectRatio}</span>
+                      <span>•</span>
+                      <span>
+                        {p.timeline.silences.length} pause
+                        {p.timeline.silences.length === 1 ? "" : "s"}
+                      </span>
+                      <span>•</span>
+                      <span>
+                        {p.timeline.highlights.length} hook
+                        {p.timeline.highlights.length === 1 ? "" : "s"}
+                      </span>
+                      {exportCount > 0 && (
+                        <>
+                          <span>•</span>
+                          <span style={{ color: "var(--emerald)" }}>
+                            {exportCount} export{exportCount > 1 ? "s" : ""}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                    <div className="project-footer">
+                      <Link
+                        href={`/editor/${p.id}`}
+                        className="btn btn-secondary btn-sm touch-btn"
+                        id={`open-${p.id}`}
+                      >
+                        Edit
+                        <ArrowRight size={13} />
+                      </Link>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm btn-icon touch-icon"
+                        aria-label={`Delete ${p.title}`}
+                        onClick={() => void handleDelete(p.id, p.title)}
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )
+      ) : batches.length === 0 ? (
+        <div className="panel-card empty-state">
+          <Layers size={28} color="var(--amber)" />
+          <h3>No merged videos yet</h3>
+          <Link href="/batch" className="btn btn-primary touch-btn">
+            <Layers size={15} />
+            Go to Batch Merge
+          </Link>
         </div>
       ) : (
-        <div className="projects-grid">
-          {projects.map((p) => {
-            const rawDur = p.timeline.duration;
-            const outDur = computeOutputDuration(p.timeline.segments);
-            const savedPct =
-              rawDur > 0 && outDur < rawDur - 0.1
-                ? Math.round(((rawDur - outDur) / rawDur) * 100)
-                : 0;
-            const exportCount = p.exports.length;
+        <div className="merged-list">
+          {batches.map((b) => {
+            const readyCount = b.items.filter((i) => i.status === "ready").length;
+            const selectedExportRes = exportResByBatch[b.id] ?? b.targetResolution;
+            const isExporting = b.exportStatus === "exporting";
+            const batchErr = exportingError[b.id];
 
             return (
-              <article key={p.id} className="project-card" id={`project-${p.id}`}>
-                <Link href={`/editor/${p.id}`} className="project-thumb-wrap">
-                  <img
-                    src={p.thumbnailUrl}
-                    alt={p.title}
-                    className="project-thumb"
-                    loading="lazy"
-                  />
-                  <div className="project-thumb-overlay">
-                    <span className="project-duration-pill">
-                      {formatTime(outDur)}
-                      {savedPct > 0 ? ` (-${savedPct}%)` : ""}
-                    </span>
-                    <span
-                      className={`badge ${
-                        p.sourceType === "demo"
-                          ? "badge-amber"
-                          : p.sourceType === "teleprompter"
-                            ? "badge-emerald"
-                            : "badge-neutral"
-                      }`}
-                    >
-                      {p.sourceType === "demo"
-                        ? "Demo"
-                        : p.sourceType === "teleprompter"
-                          ? "Teleprompter"
-                          : "Upload"}
-                    </span>
+              <div key={b.id} className="panel-card merged-card">
+                <div className="merged-card-head">
+                  <div className="min-w-0">
+                    <div className="clamp-2 merged-title">{b.name}</div>
+                    <div className="row-meta">
+                      {b.items.length} clips → 1 · {selectedExportRes.toUpperCase()} ·{" "}
+                      {BRAND_PRESETS.find((p) => p.id === b.presetId)?.name ?? b.presetId}
+                    </div>
                   </div>
-                </Link>
-
-                <div className="project-body">
-                  <Link href={`/editor/${p.id}`} className="project-title">
-                    {p.title}
-                  </Link>
-                  <div className="project-meta">
-                    <span>{p.timeline.exportConfig.aspectRatio}</span>
-                    <span>•</span>
-                    <span>
-                      {p.timeline.silences.length} pause
-                      {p.timeline.silences.length === 1 ? "" : "s"}
-                    </span>
-                    <span>•</span>
-                    <span>
-                      {p.timeline.highlights.length} hook
-                      {p.timeline.highlights.length === 1 ? "" : "s"}
-                    </span>
-                    {exportCount > 0 && (
+                  <span
+                    className={`badge ${
+                      b.mergedUrl || b.status === "completed"
+                        ? "badge-emerald"
+                        : b.status === "partial_error"
+                          ? "badge-coral"
+                          : "badge-amber"
+                    }`}
+                  >
+                    {b.mergedUrl ? (
                       <>
-                        <span>•</span>
-                        <span style={{ color: "var(--emerald)" }}>
-                          {exportCount} export{exportCount > 1 ? "s" : ""}
-                        </span>
+                        <CheckCircle2 size={12} /> Merged
                       </>
+                    ) : b.status === "completed" ? (
+                      <>
+                        <CheckCircle2 size={12} /> Ready
+                      </>
+                    ) : (
+                      b.status
                     )}
-                  </div>
-                  <div className="project-footer">
-                    <Link
-                      href={`/editor/${p.id}`}
-                      className="btn btn-secondary btn-sm"
-                      id={`open-${p.id}`}
-                    >
-                      Open Editor
-                      <ArrowRight size={13} />
-                    </Link>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm btn-icon"
-                      aria-label={`Delete ${p.title}`}
-                      onClick={() => void handleDelete(p.id, p.title)}
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
+                  </span>
                 </div>
-              </article>
+
+                {b.mergedUrl && (
+                  <div className="merged-output-box" id={`merged-output-${b.id}`}>
+                    <div className="merged-output-meta">
+                      <span style={{ fontWeight: 600, fontSize: 13, color: "var(--emerald)" }}>
+                        Final Video ({readyCount} merged)
+                      </span>
+                      <span className="row-meta">
+                        {b.mergedResolution?.toUpperCase()} ·{" "}
+                        {b.mergedDuration ? formatTime(b.mergedDuration) : "—"} ·{" "}
+                        {b.mergedSizeBytes ? formatBytes(b.mergedSizeBytes) : ""}
+                      </span>
+                    </div>
+                    <video
+                      src={b.mergedUrl}
+                      controls
+                      playsInline
+                      preload="metadata"
+                      className="merged-video"
+                    />
+                    <div className="action-wrap">
+                      <a
+                        href={`${b.mergedUrl}?download=1`}
+                        id={`btn-download-merged-${b.id}`}
+                        className="btn btn-primary btn-sm touch-btn"
+                      >
+                        <Download size={14} />
+                        Download MP4
+                      </a>
+                      {b.mergedSrtUrl && (
+                        <a
+                          href={`${b.mergedSrtUrl}?download=1`}
+                          className="btn btn-secondary btn-sm touch-btn"
+                        >
+                          <Subtitles size={14} />
+                          SRT
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div className="table-list">
+                  {b.items.map((item, idx) => (
+                    <div key={item.projectId} className="list-row list-row-col">
+                      <div className="merged-item-top">
+                        <div className="row-lead min-w-0">
+                          <span className="badge badge-neutral mono-badge">
+                            #{idx + 1}
+                          </span>
+                          <span className="clamp-2 row-title">{item.title}</span>
+                        </div>
+                        {item.status === "ready" ? (
+                          <div className="row-actions">
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-icon touch-icon"
+                              aria-label={`Move ${item.title} earlier`}
+                              disabled={idx === 0 || isExporting}
+                              onClick={() => moveBatchItem(b.id, idx, -1)}
+                            >
+                              <ArrowUp size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-icon touch-icon"
+                              aria-label={`Move ${item.title} later`}
+                              disabled={idx === b.items.length - 1 || isExporting}
+                              onClick={() => moveBatchItem(b.id, idx, 1)}
+                            >
+                              <ArrowDown size={13} />
+                            </button>
+                            <Link
+                              href={`/editor/${item.projectId}`}
+                              className="btn btn-ghost btn-sm touch-btn"
+                            >
+                              Edit ({formatTime(item.editedDuration)})
+                            </Link>
+                          </div>
+                        ) : (
+                          <span className="row-meta">{item.statusMessage}</span>
+                        )}
+                      </div>
+                      <div className="progress-track">
+                        <div
+                          className={`progress-fill${item.status === "ready" ? " done" : ""}`}
+                          style={{ width: `${item.progress}%` }}
+                        />
+                      </div>
+                      {item.error && (
+                        <span style={{ fontSize: 11.5, color: "#fca5a5" }}>
+                          {item.error}
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                {readyCount > 0 && (
+                  <div className="merged-action-bar">
+                    <div className="action-wrap">
+                      <select
+                        className="select touch-input"
+                        aria-label="Merge export resolution"
+                        style={{ padding: "6px 10px", fontSize: 12 }}
+                        value={selectedExportRes}
+                        disabled={isExporting}
+                        onChange={(e) =>
+                          setExportResByBatch((prev) => ({
+                            ...prev,
+                            [b.id]: e.target.value as Resolution,
+                          }))
+                        }
+                      >
+                        <option value="720p">720p</option>
+                        <option value="1080p">1080p</option>
+                        <option value="4k" disabled={planTier !== "pro"}>
+                          4K {planTier !== "pro" ? "(Pro)" : ""}
+                        </option>
+                      </select>
+
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm touch-btn"
+                        disabled={isExporting}
+                        id={`btn-merge-batch-${b.id}`}
+                        onClick={() => void triggerBatchExport(b, "merge")}
+                      >
+                        {isExporting && b.exportMode !== "zip" ? (
+                          <>
+                            <Loader2 size={13} />
+                            Merging {b.exportProgress ?? 0}%
+                          </>
+                        ) : (
+                          <>
+                            <Film size={13} />
+                            {b.mergedUrl
+                              ? `Re-Merge (${readyCount})`
+                              : `Merge (${readyCount})`}
+                          </>
+                        )}
+                      </button>
+
+                      {b.zipUrl && (
+                        <a
+                          href={`${b.zipUrl}?download=1`}
+                          className="btn btn-ghost btn-sm touch-btn"
+                        >
+                          <Download size={12} />
+                          ZIP
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm touch-btn"
+                        disabled={isExporting}
+                        onClick={() => void triggerBatchExport(b, "zip")}
+                      >
+                        <Archive size={12} />
+                        {isExporting && b.exportMode === "zip"
+                          ? `ZIP ${b.exportProgress ?? 0}%`
+                          : "ZIP"}
+                      </button>
+                    </div>
+
+                    {(isExporting || b.exportMessage) && (
+                      <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                        <span className="row-meta">{b.exportMessage}</span>
+                        {isExporting && (
+                          <div className="progress-track">
+                            <div
+                              className="progress-fill"
+                              style={{ width: `${b.exportProgress ?? 0}%` }}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {batchErr && <div className="inline-alert error">{batchErr}</div>}
+                  </div>
+                )}
+              </div>
             );
           })}
         </div>
@@ -307,10 +643,10 @@ export function StudioHub() {
         >
           <form className="modal-card" onSubmit={handleUploadSubmit}>
             <div className="modal-head">
-              <h2>Upload Video to AI Editor</h2>
+              <h2>Upload Video</h2>
               <button
                 type="button"
-                className="btn btn-ghost btn-icon"
+                className="btn btn-ghost btn-icon touch-icon"
                 disabled={uploading}
                 onClick={() => setUploadOpen(false)}
               >
@@ -335,17 +671,15 @@ export function StudioHub() {
                 <Upload size={26} className="dropzone-icon" />
                 {selectedFile ? (
                   <div>
-                    <div style={{ fontWeight: 600 }}>{selectedFile.name}</div>
-                    <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 4 }}>
-                      {(selectedFile.size / (1024 * 1024)).toFixed(1)} MB · Click to change
+                    <div className="dropzone-title">{selectedFile.name}</div>
+                    <div className="dropzone-sub">
+                      {(selectedFile.size / (1024 * 1024)).toFixed(1)} MB · Tap to change
                     </div>
                   </div>
                 ) : (
                   <div>
-                    <div style={{ fontWeight: 600 }}>Drop MP4, MOV, or WebM here</div>
-                    <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 4 }}>
-                      Normalized automatically to constant 30fps + 720p editing proxy
-                    </div>
+                    <div className="dropzone-title">Tap to pick video</div>
+                    <div className="dropzone-sub">MP4, MOV, or WebM</div>
                   </div>
                 )}
                 <input
@@ -358,55 +692,49 @@ export function StudioHub() {
               </div>
 
               <div className="field">
-                <label htmlFor="upload-title">Project Title</label>
+                <label htmlFor="upload-title">Title</label>
                 <input
                   id="upload-title"
-                  className="input"
+                  className="input touch-input"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  placeholder="e.g., Vitamin C Serum Review Take 2"
+                  placeholder="e.g., Serum Review Take 2"
                 />
               </div>
 
               <div className="field">
-                <label htmlFor="upload-preset">Auto-Edit Preset</label>
+                <label htmlFor="upload-preset">Preset</label>
                 <select
                   id="upload-preset"
-                  className="select"
+                  className="select touch-input"
                   value={presetId}
                   onChange={(e) => setPresetId(e.target.value)}
                 >
                   {BRAND_PRESETS.map((pr) => (
                     <option key={pr.id} value={pr.id}>
-                      {pr.name} — {pr.description}
+                      {pr.name}
                     </option>
                   ))}
                 </select>
               </div>
 
               <div className="field">
-                <label htmlFor="upload-script">
-                  Optional Script (improves local caption sync &amp; retake cuts)
-                </label>
+                <label htmlFor="upload-script">Script (optional)</label>
                 <textarea
                   id="upload-script"
                   className="textarea"
                   value={script}
                   onChange={(e) => setScript(e.target.value)}
-                  placeholder="Paste your spoken script here if you don't have a cloud STT key connected yet..."
+                  placeholder="Paste script for tighter cuts & captions..."
                 />
               </div>
 
-              {uploadError && (
-                <div className="badge badge-coral" style={{ padding: "8px 12px", borderRadius: 8 }}>
-                  {uploadError}
-                </div>
-              )}
+              {uploadError && <div className="inline-alert error">{uploadError}</div>}
             </div>
             <div className="modal-foot">
               <button
                 type="button"
-                className="btn btn-secondary"
+                className="btn btn-secondary touch-btn"
                 disabled={uploading}
                 onClick={() => setUploadOpen(false)}
               >
@@ -414,18 +742,18 @@ export function StudioHub() {
               </button>
               <button
                 type="submit"
-                className="btn btn-primary"
+                className="btn btn-primary touch-btn"
                 disabled={uploading || !selectedFile}
               >
                 {uploading ? (
                   <>
-                    <Loader2 size={14} className="spin" />
-                    Processing with FFmpeg...
+                    <Loader2 size={14} />
+                    Processing…
                   </>
                 ) : (
                   <>
                     <Scissors size={14} />
-                    Ingest &amp; Auto-Edit
+                    Auto-Edit
                   </>
                 )}
               </button>

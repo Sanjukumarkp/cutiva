@@ -17,6 +17,7 @@ const MIME_MAP: Record<string, string> = {
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".png": "image/png",
+  ".webp": "image/webp",
   ".wav": "audio/wav",
   ".srt": "text/plain; charset=utf-8",
   ".zip": "application/zip",

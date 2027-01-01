@@ -83,6 +83,7 @@ export async function POST(
       resolution,
       burnCaptions,
       watermark: effectiveWatermark,
+      overlays: timeline.overlays ?? [],
     });
 
     const record = {
