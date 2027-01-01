@@ -3,16 +3,20 @@
 import { useRouter } from "next/navigation";
 import {
   Camera,
+  ChevronDown,
+  ChevronUp,
+  FileText,
   FlipHorizontal,
   Loader2,
   Play,
   RotateCcw,
+  SlidersHorizontal,
   Square,
   Upload,
   Video,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { BRAND_PRESETS } from "@/lib/presets";
+import { BRAND_PRESETS, CAPTION_PRESETS } from "@/lib/presets";
 
 const SAMPLE_SCRIPT = `Stop scrolling if your skin feels dull every morning.
 
@@ -21,6 +25,28 @@ I tried this amber glass vitamin C serum for thirty days straight, and the glow 
 It absorbs in five seconds with zero sticky feeling, layers right under SPF, and my dark spots look way softer.
 
 Grab yours with the affiliate link below before the restock sells out!`;
+
+function getPresetAccent(captionPresetId: string): string {
+  const found = CAPTION_PRESETS.find((c) => c.id === captionPresetId);
+  return found?.style.highlightColor ?? "#f59e0b";
+}
+
+function getPresetShortDesc(id: string): string {
+  switch (id) {
+    case "ugc_snappy":
+      return "Tight 0.35s trim · bold amber captions";
+    case "editorial_review":
+      return "Natural 0.55s pauses · pill captions";
+    case "affiliate_cta":
+      return "Fast pacing · 2-word punch captions";
+    case "raw_minimal":
+      return "Light silence cleanup · subtle captions";
+    case "merge_full_clips":
+      return "Keep 100% of clip · no trimming";
+    default:
+      return "Auto-cut + captions";
+  }
+}
 
 export function TeleprompterStudio() {
   const router = useRouter();
@@ -32,6 +58,8 @@ export function TeleprompterStudio() {
   const rafRef = useRef<number | null>(null);
   const offsetRef = useRef(0);
   const lastTsRef = useRef<number | null>(null);
+  const videoFileInputRef = useRef<HTMLInputElement>(null);
+  const scriptFileInputRef = useRef<HTMLInputElement>(null);
 
   const [script, setScript] = useState(SAMPLE_SCRIPT);
   const [title, setTitle] = useState("Teleprompter UGC Take");
@@ -40,6 +68,8 @@ export function TeleprompterStudio() {
   const [fontSize, setFontSize] = useState(28);
   const [mirrored, setMirrored] = useState(true);
   const [scrolling, setScrolling] = useState(false);
+  const [showDisplayControls, setShowDisplayControls] = useState(false);
+  const [videoDragging, setVideoDragging] = useState(false);
 
   const [cameraReady, setCameraReady] = useState(false);
   const [cameraError, setCameraError] = useState("");
@@ -65,7 +95,7 @@ export function TeleprompterStudio() {
       setCameraReady(true);
     } catch {
       setCameraError(
-        "No camera/mic access detected in this browser session. You can still rehearse the scrolling script or attach a recorded video file below."
+        "No camera/mic access detected in this browser. Rehearse your script here, or import a recorded video file."
       );
       setCameraReady(false);
     }
@@ -175,6 +205,24 @@ export function TeleprompterStudio() {
     setScrolling(false);
   };
 
+  const handleImportScriptFile = async (file: File | null) => {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      if (text.trim()) {
+        setScript(text.trim());
+        if (title === "Teleprompter UGC Take" || !title.trim()) {
+          setTitle(file.name.replace(/\.[^.]+$/, "").replace(/[-_]+/g, " "));
+        }
+        resetScroll();
+      }
+    } catch {
+      setUploadError("Could not read script file.");
+    } finally {
+      if (scriptFileInputRef.current) scriptFileInputRef.current.value = "";
+    }
+  };
+
   const sendToEditor = async (fileOverride?: File) => {
     const file =
       fileOverride ??
@@ -205,6 +253,7 @@ export function TeleprompterStudio() {
       setUploadError("Network error while sending take to editor.");
     } finally {
       setUploading(false);
+      if (videoFileInputRef.current) videoFileInputRef.current.value = "";
     }
   };
 
@@ -213,6 +262,28 @@ export function TeleprompterStudio() {
 
   return (
     <div className="tele-layout">
+      {/* Hidden file inputs shared by stage + right panel */}
+      <input
+        ref={videoFileInputRef}
+        type="file"
+        accept="video/*"
+        hidden
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void sendToEditor(f);
+        }}
+      />
+      <input
+        ref={scriptFileInputRef}
+        type="file"
+        accept=".txt,.md,.srt,text/plain"
+        hidden
+        onChange={(e) => {
+          void handleImportScriptFile(e.target.files?.[0] ?? null);
+        }}
+      />
+
+      {/* Left: Camera Viewfinder Stage + Prompter Playback Controls */}
       <section className="tele-stage-col">
         <div className="tele-stage">
           {!recordedUrl && (
@@ -254,19 +325,30 @@ export function TeleprompterStudio() {
               <span className="tele-cam-ring">
                 <Camera size={22} />
               </span>
-              <div className="tele-perm-title">Camera Ready When You Are</div>
+              <div className="tele-perm-title">Record Live or Import Video</div>
               <p className="tele-perm-sub">
                 {cameraError ||
-                  "Script floats right below your lens for natural eye contact."}
+                  "Script floats right below your lens — or upload a pre-recorded take."}
               </p>
-              <button
-                type="button"
-                className="btn btn-primary touch-btn"
-                onClick={() => void startCamera()}
-              >
-                <Video size={15} />
-                Enable Camera &amp; Mic
-              </button>
+              <div className="tele-perm-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary touch-btn"
+                  onClick={() => void startCamera()}
+                >
+                  <Video size={15} />
+                  Enable Camera
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary touch-btn"
+                  disabled={uploading}
+                  onClick={() => videoFileInputRef.current?.click()}
+                >
+                  {uploading ? <Loader2 size={14} className="spin" /> : <Upload size={14} />}
+                  Import Video
+                </button>
+              </div>
             </div>
           )}
 
@@ -290,107 +372,159 @@ export function TeleprompterStudio() {
           {countdown !== null && <div className="tele-countdown">{countdown}</div>}
         </div>
 
-        <div className="tele-controls-bar">
-          {!recordedUrl ? (
-            <>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() => setMirrored((m) => !m)}
-                title="Mirror camera"
-              >
-                <FlipHorizontal size={14} />
-                Mirror
-              </button>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={resetScroll}
-              >
-                <RotateCcw size={14} />
-                Top
-              </button>
-              {recording ? (
+        {/* Transport & Prompter Controls Bar (belongs right beneath the stage) */}
+        <div className="tele-dock-wrap">
+          <div className="tele-controls-bar">
+            {!recordedUrl ? (
+              <>
                 <button
                   type="button"
-                  className="btn btn-danger btn-sm"
-                  onClick={stopRecording}
+                  className="btn btn-ghost btn-sm touch-btn"
+                  onClick={() => setMirrored((m) => !m)}
+                  title="Mirror camera"
                 >
-                  <span className="rec-dot" />
-                  Stop ({recSeconds}s)
+                  <FlipHorizontal size={14} />
+                  Mirror
                 </button>
-              ) : (
                 <button
                   type="button"
-                  className="btn btn-primary btn-sm"
-                  id="tele-start-btn"
-                  onClick={handleStartWithCountdown}
+                  className="btn btn-ghost btn-sm touch-btn"
+                  onClick={resetScroll}
                 >
-                  <Play size={14} />
-                  {cameraReady
-                    ? "Record Take"
-                    : scrolling
-                      ? "Pause Scroll"
-                      : "Rehearse Scroll"}
+                  <RotateCcw size={14} />
+                  Top
                 </button>
-              )}
-              {cameraReady && !recording && (
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => setScrolling((s) => !s)}
-                >
-                  {scrolling ? <Square size={12} /> : <Play size={12} />}
-                  {scrolling ? "Stop" : "Scroll"}
-                </button>
-              )}
-            </>
-          ) : (
-            <>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => {
-                  setRecordedBlob(null);
-                  URL.revokeObjectURL(recordedUrl);
-                  setRecordedUrl("");
-                  resetScroll();
-                }}
-              >
-                <RotateCcw size={14} />
-                Retake
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                disabled={uploading}
-                onClick={() => void sendToEditor()}
-              >
-                {uploading ? (
-                  <>
-                    <Loader2 size={14} />
-                    Sending…
-                  </>
+                {recording ? (
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm touch-btn"
+                    onClick={stopRecording}
+                  >
+                    <span className="rec-dot" />
+                    Stop ({recSeconds}s)
+                  </button>
                 ) : (
-                  <>
-                    <Upload size={14} />
-                    Send Take + Script to AI Editor
-                  </>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm touch-btn"
+                    id="tele-start-btn"
+                    onClick={handleStartWithCountdown}
+                  >
+                    <Play size={14} />
+                    {cameraReady
+                      ? "Record Take"
+                      : scrolling
+                        ? "Pause Scroll"
+                        : "Rehearse Scroll"}
+                  </button>
                 )}
-              </button>
-            </>
+                {cameraReady && !recording && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm touch-btn"
+                    onClick={() => setScrolling((s) => !s)}
+                  >
+                    {scrolling ? <Square size={12} /> : <Play size={12} />}
+                    {scrolling ? "Stop" : "Scroll"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={`btn btn-ghost btn-sm touch-btn${showDisplayControls ? " active-chip" : ""}`}
+                  aria-expanded={showDisplayControls}
+                  onClick={() => setShowDisplayControls((v) => !v)}
+                >
+                  <SlidersHorizontal size={14} />
+                  Text
+                  {showDisplayControls ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm touch-btn"
+                  onClick={() => {
+                    setRecordedBlob(null);
+                    URL.revokeObjectURL(recordedUrl);
+                    setRecordedUrl("");
+                    resetScroll();
+                  }}
+                >
+                  <RotateCcw size={14} />
+                  Retake
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm touch-btn"
+                  disabled={uploading}
+                  onClick={() => void sendToEditor()}
+                >
+                  {uploading ? (
+                    <>
+                      <Loader2 size={14} className="spin" />
+                      Sending…
+                    </>
+                  ) : (
+                    <>
+                      <Upload size={14} />
+                      Send Take + Script to AI Editor
+                    </>
+                  )}
+                </button>
+              </>
+            )}
+          </div>
+
+          {/* Inline Prompter Display Settings (Speed & Size directly below stage) */}
+          {showDisplayControls && !recordedUrl && (
+            <div className="tele-display-strip">
+              <div className="range-row">
+                <div className="range-label">
+                  <span>Scroll speed</span>
+                  <span>{speed} px/s</span>
+                </div>
+                <input
+                  type="range"
+                  min={16}
+                  max={96}
+                  step={2}
+                  value={speed}
+                  onChange={(e) => setSpeed(Number(e.target.value))}
+                />
+              </div>
+
+              <div className="range-row">
+                <div className="range-label">
+                  <span>Text size</span>
+                  <span>{fontSize}px</span>
+                </div>
+                <input
+                  type="range"
+                  min={20}
+                  max={44}
+                  step={2}
+                  value={fontSize}
+                  onChange={(e) => setFontSize(Number(e.target.value))}
+                />
+              </div>
+            </div>
           )}
         </div>
       </section>
 
-      <aside className="panel-card">
+      {/* Right: Creator Setup Panel (Title -> Script -> Import -> Editing Style) */}
+      <aside className="panel-card tele-side-panel">
         <div className="tele-side-head">
-          <h1 style={{ fontSize: 17, fontWeight: 700 }}>Script</h1>
+          <h1 style={{ fontSize: 18, fontWeight: 700, letterSpacing: "-0.02em" }}>
+            Script &amp; Take
+          </h1>
           <span className="badge badge-neutral mono-badge">
             {wordCount} words · ~{estSeconds}s
           </span>
         </div>
 
+        {/* 1. Take Title */}
         <div className="field">
           <label htmlFor="tele-title">Take Title</label>
           <input
@@ -398,87 +532,129 @@ export function TeleprompterStudio() {
             className="input touch-input"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
+            placeholder="e.g., Serum Review Take 1"
           />
         </div>
 
+        {/* 2. Script + Import .txt helper right in the header */}
         <div className="field">
-          <label htmlFor="tele-script">Script</label>
+          <div className="tele-field-head">
+            <label htmlFor="tele-script">Script</label>
+            <div className="tele-script-tools">
+              <button
+                type="button"
+                className="mini-text-btn"
+                id="btn-import-script"
+                onClick={() => scriptFileInputRef.current?.click()}
+              >
+                <FileText size={12} />
+                Import .txt
+              </button>
+              <button
+                type="button"
+                className="mini-text-btn"
+                onClick={() => {
+                  setScript(SAMPLE_SCRIPT);
+                  resetScroll();
+                }}
+              >
+                Sample
+              </button>
+              {script.trim() && (
+                <button
+                  type="button"
+                  className="mini-text-btn muted"
+                  onClick={() => {
+                    setScript("");
+                    resetScroll();
+                  }}
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
           <textarea
             id="tele-script"
-            className="textarea"
-            style={{ minHeight: 160 }}
+            className="textarea tele-script-box"
             value={script}
             onChange={(e) => setScript(e.target.value)}
+            placeholder="Type or paste your talking-head script, or click Import .txt above…"
           />
         </div>
 
-        <div className="range-row">
-          <div className="range-label">
-            <span>Scroll speed</span>
-            <span>{speed} px/s</span>
+        {/* 3. Prominent Import Recorded Video Card (right after Script — impossible to miss!) */}
+        <div
+          className={`tele-import-card${videoDragging ? " dragging" : ""}`}
+          onClick={() => !uploading && videoFileInputRef.current?.click()}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setVideoDragging(true);
+          }}
+          onDragLeave={() => setVideoDragging(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setVideoDragging(false);
+            const f = e.dataTransfer.files?.[0];
+            if (f) void sendToEditor(f);
+          }}
+          role="button"
+          tabIndex={0}
+          id="tele-import-video-btn"
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              if (!uploading) videoFileInputRef.current?.click();
+            }
+          }}
+          aria-label="Import already-recorded video with this script"
+        >
+          <span className="tele-import-icon">
+            {uploading ? <Loader2 size={18} className="spin" /> : <Upload size={18} />}
+          </span>
+          <div className="tele-import-copy">
+            <strong>
+              {uploading ? "Uploading to AI Editor…" : "Import Recorded Video"}
+            </strong>
+            <span>Drop or tap MP4 / MOV / WebM · attaches this script</span>
           </div>
-          <input
-            type="range"
-            min={16}
-            max={96}
-            step={2}
-            value={speed}
-            onChange={(e) => setSpeed(Number(e.target.value))}
-          />
-        </div>
-
-        <div className="range-row">
-          <div className="range-label">
-            <span>Text size</span>
-            <span>{fontSize}px</span>
-          </div>
-          <input
-            type="range"
-            min={20}
-            max={44}
-            step={2}
-            value={fontSize}
-            onChange={(e) => setFontSize(Number(e.target.value))}
-          />
-        </div>
-
-        <div className="field">
-          <label htmlFor="tele-preset">Auto-Edit Preset After Recording</label>
-          <select
-            id="tele-preset"
-            className="select touch-input"
-            value={presetId}
-            onChange={(e) => setPresetId(e.target.value)}
-          >
-            {BRAND_PRESETS.map((pr) => (
-              <option key={pr.id} value={pr.id}>
-                {pr.name}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div style={{ borderTop: "1px solid var(--border)", paddingTop: 14 }}>
-          <label className="btn btn-secondary btn-sm touch-btn" style={{ width: "100%", cursor: "pointer" }}>
-            <Upload size={14} />
-            Or Import Recorded Take w/ This Script
-            <input
-              type="file"
-              accept="video/*"
-              hidden
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) void sendToEditor(f);
-              }}
-            />
-          </label>
         </div>
 
         {uploadError && (
-          <div className="badge badge-coral" style={{ padding: "8px 12px", borderRadius: 8 }}>
+          <div className="inline-alert error" role="alert">
             {uploadError}
           </div>
         )}
+
+        {/* 4. Visual Editing Style Picker (replaces cryptic dropdown) */}
+        <div className="field">
+          <label>Editing Style After Recording / Import</label>
+          <div className="preset-list" role="radiogroup" aria-label="Editing Style">
+            {BRAND_PRESETS.map((pr) => {
+              const active = presetId === pr.id;
+              return (
+                <button
+                  key={pr.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  className={`batch-preset-card touch-btn${active ? " active" : ""}`}
+                  onClick={() => setPresetId(pr.id)}
+                >
+                  <span
+                    className="preset-swatch"
+                    style={{ background: getPresetAccent(pr.captionPresetId) }}
+                    aria-hidden="true"
+                  />
+                  <span className="batch-preset-copy">
+                    <strong>{pr.name}</strong>
+                    <span>{getPresetShortDesc(pr.id)}</span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
       </aside>
     </div>
   );
