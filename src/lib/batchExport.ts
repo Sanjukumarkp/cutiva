@@ -1,6 +1,7 @@
 import fs from "fs/promises";
 import path from "path";
 import JSZip from "jszip";
+import { downloadR2ToLocalFile, isR2Configured, uploadFileToR2 } from "./adapters/storage";
 import {
   generateSrtSubtitles,
   groupWordsIntoChunks,
@@ -402,8 +403,32 @@ async function executeBatchExport(
       let mergedSrtUrl: string | undefined;
       if (combinedSrt.trim()) {
         const srtFilename = `${baseName}.srt`;
-        await fs.writeFile(path.join(EXPORTS_DIR, srtFilename), combinedSrt, "utf8");
+        const srtPath = path.join(EXPORTS_DIR, srtFilename);
+        await fs.writeFile(srtPath, combinedSrt, "utf8");
+        if (isR2Configured()) {
+          const upSrt = await uploadFileToR2({
+            key: `exports/${srtFilename}`,
+            localPath: srtPath,
+            contentType: "text/plain; charset=utf-8",
+          }).catch((err) => {
+            console.warn("R2 merged SRT upload failed:", err);
+            return null;
+          });
+          if (upSrt) await fs.unlink(srtPath).catch(() => {});
+        }
         mergedSrtUrl = `/api/media/exports/${srtFilename}`;
+      }
+
+      if (isR2Configured()) {
+        const upMp4 = await uploadFileToR2({
+          key: `exports/${mergedFilename}`,
+          localPath: mergedPath,
+          contentType: "video/mp4",
+        }).catch((err) => {
+          console.warn("R2 merged MP4 upload failed, keeping local copy:", err);
+          return null;
+        });
+        if (upMp4) await fs.unlink(mergedPath).catch(() => {});
       }
 
       await updateBatch(batch.id, (b) => ({
@@ -458,6 +483,18 @@ async function executeBatchExport(
     const zipFilename = `cutiva_${slugify(batch.name)}_${opts.resolution}_${Date.now()}.zip`;
     const zipPath = path.join(EXPORTS_DIR, zipFilename);
     await fs.writeFile(zipPath, zipBuffer);
+
+    if (isR2Configured()) {
+      const upZip = await uploadFileToR2({
+        key: `exports/${zipFilename}`,
+        localPath: zipPath,
+        contentType: "application/zip",
+      }).catch((err) => {
+        console.warn("R2 ZIP upload failed, keeping local copy:", err);
+        return null;
+      });
+      if (upZip) await fs.unlink(zipPath).catch(() => {});
+    }
 
     await updateBatch(batch.id, (b) => ({
       ...b,

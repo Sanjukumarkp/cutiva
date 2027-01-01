@@ -3,6 +3,7 @@ import fs from "fs/promises";
 import path from "path";
 import { Readable } from "stream";
 import { NextRequest, NextResponse } from "next/server";
+import { getR2SignedReadUrl, isR2Configured } from "@/lib/adapters/storage";
 import { MEDIA_DIR } from "@/lib/store";
 
 export const runtime = "nodejs";
@@ -41,6 +42,16 @@ export async function GET(
       return NextResponse.json({ error: "Not found" }, { status: 404 });
     }
   } catch {
+    if (isR2Configured()) {
+      try {
+        const signedUrl = await getR2SignedReadUrl(rel, 3600);
+        if (signedUrl) {
+          return NextResponse.redirect(signedUrl, { status: 307 });
+        }
+      } catch (err) {
+        console.warn("R2 signed URL redirect failed:", err);
+      }
+    }
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 

@@ -1,6 +1,7 @@
 import fs from "fs/promises";
 import path from "path";
 import { NextRequest, NextResponse } from "next/server";
+import { isR2Configured, uploadFileToR2 } from "@/lib/adapters/storage";
 import { OVERLAYS_DIR, ensureDataDirs, getProject } from "@/lib/store";
 
 export const runtime = "nodejs";
@@ -50,6 +51,16 @@ export async function POST(
   const outPath = path.join(OVERLAYS_DIR, filename);
   const bytes = Buffer.from(await file.arrayBuffer());
   await fs.writeFile(outPath, bytes);
+
+  if (isR2Configured()) {
+    const contentType =
+      ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
+    await uploadFileToR2({
+      key: `overlays/${filename}`,
+      localPath: outPath,
+      contentType,
+    }).catch((err) => console.warn("R2 overlay upload failed:", err));
+  }
 
   return NextResponse.json({
     filename,

@@ -1,6 +1,7 @@
 import fs from "fs/promises";
 import path from "path";
 import { applyAutoCut, applyDeadSpaceRemoval, detectHighlights } from "./adapters/llm";
+import { isR2Configured, uploadFileToR2 } from "./adapters/storage";
 import { transcribeMedia } from "./adapters/stt";
 import { runBatchExportInBackground } from "./batchExport";
 import {
@@ -222,6 +223,27 @@ export async function processIngestedVideo(
         },
       ],
     });
+
+    if (isR2Configured()) {
+      await Promise.all([
+        uploadFileToR2({
+          key: `uploads/${uploadRel}`,
+          localPath: opts.savedUploadPath,
+          contentType: "video/mp4",
+        }).catch((err) => console.warn("R2 upload mirror failed:", err)),
+        uploadFileToR2({
+          key: `proxies/${proxyFile}`,
+          localPath: proxyPath,
+          contentType: "video/mp4",
+        }).catch((err) => console.warn("R2 proxy mirror failed:", err)),
+        uploadFileToR2({
+          key: `thumbs/${thumbFile}`,
+          localPath: thumbPath,
+          contentType: "image/jpeg",
+        }).catch((err) => console.warn("R2 thumb mirror failed:", err)),
+      ]);
+    }
+
     return ready;
   } catch (err) {
     const message = err instanceof Error ? err.message : "Processing failed";

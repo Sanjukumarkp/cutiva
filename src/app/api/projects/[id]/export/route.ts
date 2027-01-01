@@ -1,5 +1,8 @@
+import fs from "fs/promises";
+import path from "path";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { downloadR2ToLocalFile, isR2Configured, uploadFileToR2 } from "@/lib/adapters/storage";
 import { renderTimelineToMp4 } from "@/lib/ffmpeg";
 import { PLAN_ENTITLEMENTS, resolutionAllowed } from "@/lib/presets";
 import { getProject, getSettings, updateProject } from "@/lib/store";
@@ -71,6 +74,18 @@ export async function POST(
       },
     }));
 
+    // If source media was pruned locally, hydrate it from R2 before FFmpeg export
+    try {
+      await fs.access(project.originalPath);
+    } catch {
+      if (isR2Configured()) {
+        await downloadR2ToLocalFile(
+          `uploads/${path.basename(project.originalPath)}`,
+          project.originalPath
+        );
+      }
+    }
+
     // Proxy-to-source relinking: always export from original high-res source file
     const rendered = await renderTimelineToMp4({
       projectId: project.id,
@@ -85,6 +100,20 @@ export async function POST(
       watermark: effectiveWatermark,
       overlays: timeline.overlays ?? [],
     });
+
+    if (isR2Configured()) {
+      const uploaded = await uploadFileToR2({
+        key: `exports/${rendered.filename}`,
+        localPath: rendered.outputPath,
+        contentType: "video/mp4",
+      }).catch((err) => {
+        console.warn("R2 export upload failed, keeping local copy:", err);
+        return null;
+      });
+      if (uploaded) {
+        await fs.unlink(rendered.outputPath).catch(() => {});
+      }
+    }
 
     const record = {
       id: `exp_${Date.now()}`,
