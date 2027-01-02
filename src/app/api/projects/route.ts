@@ -1,11 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { processIngestedVideo, saveUploadedFile } from "@/lib/pipeline";
+import { toLibraryClip } from "@/lib/library";
 import { getAdapterStatus, getSettings, listProjects } from "@/lib/store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  // The home screen lists clips often, so it asks for a version without timelines.
+  if (req.nextUrl.searchParams.get("view") === "library") {
+    return NextResponse.json({ clips: (await listProjects()).map(toLibraryClip) });
+  }
   const [projects, settings] = await Promise.all([listProjects(), getSettings()]);
   return NextResponse.json({
     projects,

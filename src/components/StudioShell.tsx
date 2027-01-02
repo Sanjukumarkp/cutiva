@@ -3,8 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
-  Clapperboard,
-  FolderKanban,
+  House,
   Layers,
   Mic,
   Settings,
@@ -41,14 +40,14 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
   }, [pathname]);
 
   const primaryItems = [
-    { href: "/", label: "Studio", icon: Clapperboard },
-    { href: "/batch", label: "Batch", icon: Layers },
+    { href: "/", label: "Home", icon: House },
+    { href: "/batch", label: "Merge", icon: Layers },
     { href: "/teleprompter", label: "Record", icon: Mic },
   ];
 
   const mobileNavItems = [
-    { href: "/", label: "Studio", icon: FolderKanban },
-    { href: "/batch", label: "Batch", icon: Layers },
+    { href: "/", label: "Home", icon: House },
+    { href: "/batch", label: "Merge", icon: Layers },
     { href: "/teleprompter", label: "Record", icon: Mic },
     { href: "/settings", label: "Settings", icon: Settings },
   ];
@@ -57,7 +56,7 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className={isEditor ? "shell-editor" : "shell-page"}>
-      {/* Desktop Left Icon-Only Rail */}
+      {/* Desktop left rail */}
       <aside className="side-rail" aria-label="Primary navigation">
         <Link href="/" className="rail-brand" id="rail-brand" aria-label="Cutiva Studio">
           <span className="studio-brand-mark">
@@ -81,10 +80,10 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
                 href={item.href}
                 className={`rail-item${active ? " active" : ""}`}
                 id={`nav-${item.label.toLowerCase()}`}
-                aria-label={item.label}
+                aria-current={active ? "page" : undefined}
               >
                 <Icon size={19} strokeWidth={active ? 2.2 : 1.9} />
-                <span className="rail-tooltip">{item.label}</span>
+                <span>{item.label}</span>
               </Link>
             );
           })}
@@ -95,10 +94,10 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
             href="/settings"
             className={`rail-item${pathname.startsWith("/settings") ? " active" : ""}`}
             id="nav-settings"
-            aria-label="Settings"
+            aria-current={pathname.startsWith("/settings") ? "page" : undefined}
           >
             <Settings size={19} strokeWidth={pathname.startsWith("/settings") ? 2.2 : 1.9} />
-            <span className="rail-tooltip">Settings</span>
+            <span>Settings</span>
           </Link>
 
           <Link
@@ -147,6 +146,7 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
                 key={item.href}
                 href={item.href}
                 className={`mobile-global-tab${active ? " active" : ""}`}
+                aria-current={active ? "page" : undefined}
                 id={`mobile-nav-${item.label.toLowerCase()}`}
               >
                 <Icon size={18} />
