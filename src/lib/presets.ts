@@ -250,6 +250,9 @@ export function getOutputDimensions(
   return { width: 1280, height: 720 };
 }
 
+/** Frames in one editor timeline filmstrip image. */
+export const FILMSTRIP_FRAMES = 24;
+
 export function computeOutputDuration(
   segments: { sourceStart: number; sourceEnd: number; enabled: boolean }[]
 ): number {

@@ -78,6 +78,8 @@ export async function POST(
     result: {
       actionSummary: result.actionSummary,
       replyText: result.replyText,
+      warning: result.warning,
+      removedWordPercent: result.removedWordPercent,
       changedSegments: result.changedSegments,
       changedCaptions: result.changedCaptions,
       changedExport: result.changedExport,

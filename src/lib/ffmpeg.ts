@@ -3,8 +3,8 @@ import fs from "fs/promises";
 import path from "path";
 import { promisify } from "util";
 import { generateAssSubtitles } from "./captions";
-import { getOutputDimensions } from "./presets";
-import { EXPORTS_DIR, OVERLAYS_DIR, ensureDataDirs } from "./store";
+import { FILMSTRIP_FRAMES, getOutputDimensions } from "./presets";
+import { EXPORTS_DIR, OVERLAYS_DIR, THUMBS_DIR, ensureDataDirs } from "./store";
 import {
   AspectRatio,
   AudioConfig,
@@ -317,6 +317,47 @@ export async function generateThumbnail(
     ],
     { maxBuffer: 1024 * 1024 * 8 }
   );
+}
+
+export function filmstripPath(projectId: string): string {
+  return path.join(THUMBS_DIR, `${path.basename(projectId)}_strip.jpg`);
+}
+
+/**
+ * Tiles evenly spaced frames into one image for the editor timeline.
+ * Decodes keyframes only (the proxy has one per second), so long clips stay cheap.
+ */
+export async function generateFilmstrip(
+  proxyPath: string,
+  outPath: string,
+  duration: number
+): Promise<void> {
+  const rate = (FILMSTRIP_FRAMES / Math.max(0.5, duration)).toFixed(5);
+  const tmp = `${outPath}.${process.pid}.${Date.now()}.tmp.jpg`;
+  try {
+    await execFileAsync(
+      "ffmpeg",
+      [
+        "-y",
+        ...(duration >= FILMSTRIP_FRAMES ? ["-skip_frame", "nokey"] : []),
+        "-i",
+        proxyPath,
+        "-an",
+        "-vf",
+        `fps=${rate}:start_time=0,tpad=stop_mode=clone:stop=${FILMSTRIP_FRAMES},scale=96:96:force_original_aspect_ratio=increase,crop=96:96,tile=${FILMSTRIP_FRAMES}x1`,
+        "-frames:v",
+        "1",
+        "-q:v",
+        "5",
+        tmp,
+      ],
+      { maxBuffer: 1024 * 1024 * 8 }
+    );
+    await fs.rename(tmp, outPath);
+  } catch (err) {
+    await fs.unlink(tmp).catch(() => {});
+    throw err;
+  }
 }
 
 function escapeFilterPath(filePath: string): string {

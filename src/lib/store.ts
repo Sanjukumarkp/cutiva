@@ -121,6 +121,7 @@ export async function deleteProject(id: string): Promise<boolean> {
       target.proxyPath,
       target.thumbnailPath,
       target.wavPath,
+      path.join(THUMBS_DIR, `${target.id}_strip.jpg`),
       ...target.exports.map((e) => path.join(EXPORTS_DIR, e.filename)),
     ].filter(Boolean) as string[];
     for (const file of filesToDelete) {

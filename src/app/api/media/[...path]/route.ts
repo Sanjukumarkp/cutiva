@@ -61,10 +61,15 @@ export async function GET(
   const range = req.headers.get("range");
   const isDownload = req.nextUrl.searchParams.get("download") === "1";
 
+  // Proxies and thumbnails are written once per project, so let the browser reuse
+  // them when seeking. Skip files that may still be being written.
+  const settled = Date.now() - stat.mtimeMs > 30_000;
+  const reusable = /^(proxies|thumbs)\//.test(path.relative(MEDIA_DIR, resolved));
+
   const baseHeaders: Record<string, string> = {
     "Content-Type": contentType,
     "Accept-Ranges": "bytes",
-    "Cache-Control": "no-store",
+    "Cache-Control": settled && reusable ? "private, max-age=86400" : "no-store",
   };
   if (isDownload) {
     baseHeaders["Content-Disposition"] = `attachment; filename="${path.basename(resolved)}"`;
