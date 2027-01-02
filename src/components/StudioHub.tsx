@@ -1,14 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import {
   Archive,
   ArrowDown,
-  ArrowRight,
   ArrowUp,
-  CheckCircle2,
   ChevronRight,
+  Search,
   Download,
   Film,
   Layers,
@@ -16,20 +14,22 @@ import {
   Mic,
   Play,
   Scissors,
-  Sparkles,
   Subtitles,
   Trash2,
   Upload,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { LibraryClip } from "@/lib/library";
+import { ClipCard } from "./hub/ClipCard";
+import { UploadDialog } from "./hub/UploadDialog";
+import { ConfirmDialog, Dialog } from "./ui/Dialog";
 import {
   BRAND_PRESETS,
-  computeOutputDuration,
   formatBytes,
   formatTime,
 } from "@/lib/presets";
-import { AspectRatio, BatchJob, BatchTransition, PlanTier, ProjectRecord, Resolution } from "@/lib/types";
+import { AspectRatio, BatchJob, BatchTransition, PlanTier, Resolution } from "@/lib/types";
 
 type HubTab = "clips" | "merged";
 type MergedFilter = "all" | "merged" | "active" | "issues";
@@ -45,22 +45,23 @@ function formatShortDate(iso: string): string {
 }
 
 export function StudioHub() {
-  const router = useRouter();
   const [hubTab, setHubTab] = useState<HubTab>("clips");
   const [mergedFilter, setMergedFilter] = useState<MergedFilter>("all");
   const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null);
-  const [projects, setProjects] = useState<ProjectRecord[]>([]);
+  const [projects, setProjects] = useState<LibraryClip[]>([]);
   const [batches, setBatches] = useState<BatchJob[]>([]);
   const [planTier, setPlanTier] = useState<PlanTier>("pro");
   const [loading, setLoading] = useState(true);
-  const [uploadOpen, setUploadOpen] = useState(false);
-  const [uploading, setUploading] = useState(false);
-  const [uploadError, setUploadError] = useState("");
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [notice, setNotice] = useState("");
   const [dragging, setDragging] = useState(false);
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [title, setTitle] = useState("");
-  const [script, setScript] = useState("");
-  const [presetId, setPresetId] = useState("ugc_snappy");
+  const [query, setQuery] = useState("");
+  const [confirming, setConfirming] = useState<{
+    title: string;
+    body: string;
+    run: () => void;
+  } | null>(null);
   const [exportResByBatch, setExportResByBatch] = useState<Record<string, Resolution>>({});
   const [exportAspectByBatch, setExportAspectByBatch] = useState<Record<string, AspectRatio>>({});
   const [exportTransitionByBatch, setExportTransitionByBatch] = useState<Record<string, BatchTransition>>({});
@@ -69,30 +70,21 @@ export function StudioHub() {
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    if (params.get("tab") === "merged") {
-      setHubTab("merged");
-    }
+    if (params.get("tab") !== "merged") return;
+    const id = setTimeout(() => setHubTab("merged"));
+    return () => clearTimeout(id);
   }, []);
 
-  useEffect(() => {
-    if (!selectedBatchId) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setSelectedBatchId(null);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [selectedBatchId]);
-
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     try {
       const [pRes, bRes, sRes] = await Promise.all([
-        fetch("/api/projects"),
+        fetch("/api/projects?view=library"),
         fetch("/api/batches"),
         fetch("/api/settings"),
       ]);
       if (pRes.ok) {
         const data = await pRes.json();
-        setProjects(data.projects ?? []);
+        setProjects(data.clips ?? []);
       }
       if (bRes.ok) {
         const bData = await bRes.json();
@@ -123,74 +115,62 @@ export function StudioHub() {
         const sData = await sRes.json();
         if (sData?.settings?.planTier) setPlanTier(sData.settings.planTier);
       }
+      setLoadFailed(!pRes.ok || !bRes.ok);
+    } catch {
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
-  };
-
-  useEffect(() => {
-    void loadData();
   }, []);
 
-  // Poll while any batch is processing or merging
   useEffect(() => {
-    const active = batches.some(
-      (b) =>
-        b.status === "queued" ||
-        b.status === "processing" ||
-        b.exportStatus === "exporting"
-    );
+    const id = setTimeout(() => void loadData());
+    return () => clearTimeout(id);
+  }, [loadData]);
+
+  // Poll while a clip or batch is being worked on
+  useEffect(() => {
+    const active =
+      projects.some((p) => p.status === "processing" || p.status === "exporting") ||
+      batches.some(
+        (b) =>
+          b.status === "queued" ||
+          b.status === "processing" ||
+          b.exportStatus === "exporting"
+      );
     if (!active) return;
     const id = setInterval(() => {
       void loadData();
     }, 1800);
     return () => clearInterval(id);
-  }, [batches]);
+  }, [batches, loadData, projects]);
 
-  const handleFilePick = (file: File | null) => {
+  const pickFiles = (files: FileList | null) => {
+    setDragging(false);
+    const file = files?.[0];
     if (!file) return;
-    setSelectedFile(file);
-    setUploadError("");
-    if (!title) {
-      setTitle(file.name.replace(/\.[^.]+$/, "").replace(/[-_]+/g, " "));
-    }
-  };
-
-  const handleUploadSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedFile) {
-      setUploadError("Please choose a video file first.");
+    if (files.length > 1) {
+      setNotice("Add one video here. To join several videos into one, use Merge clips.");
       return;
     }
-    setUploading(true);
-    setUploadError("");
-    try {
-      const fd = new FormData();
-      fd.append("file", selectedFile);
-      fd.append("title", title);
-      fd.append("script", script);
-      fd.append("brandPresetId", presetId);
-      const res = await fetch("/api/projects", { method: "POST", body: fd });
-      const data = await res.json();
-      if (!res.ok) {
-        setUploadError(data.error ?? "Upload failed.");
-        return;
-      }
-      router.push(`/editor/${data.project.id}`);
-    } catch {
-      setUploadError("Network error while processing video.");
-    } finally {
-      setUploading(false);
+    if (!file.type.startsWith("video/") && !/\.(mp4|mov|webm|mkv|m4v)$/i.test(file.name)) {
+      setNotice("That file isn't a video. Choose an MP4, MOV or WebM file.");
+      return;
     }
+    setNotice("");
+    setUploadFile(file);
   };
 
-  const handleDelete = async (id: string, projTitle: string) => {
-    if (!confirm(`Delete "${projTitle}" and its generated media?`)) return;
-    const res = await fetch(`/api/projects/${id}`, { method: "DELETE" });
-    if (res.ok) {
-      setProjects((prev) => prev.filter((p) => p.id !== id));
-    }
-  };
+  const handleDelete = (clip: LibraryClip) =>
+    setConfirming({
+      title: `Delete "${clip.title}"?`,
+      body: "This deletes the video, its edits and its exports. It can't be undone.",
+      run: async () => {
+        const res = await fetch(`/api/projects/${clip.id}`, { method: "DELETE" }).catch(() => null);
+        if (res?.ok) setProjects((prev) => prev.filter((p) => p.id !== clip.id));
+        else setNotice(`Couldn't delete "${clip.title}". Try again.`);
+      },
+    });
 
   const moveBatchItem = (batchId: string, index: number, delta: -1 | 1) => {
     setBatches((prev) =>
@@ -206,14 +186,18 @@ export function StudioHub() {
     );
   };
 
-  const handleDeleteBatch = async (id: string, name: string) => {
-    if (!confirm(`Delete batch "${name}" and its merged export files?`)) return;
-    const res = await fetch(`/api/batches/${id}`, { method: "DELETE" });
-    if (res.ok) {
-      setBatches((prev) => prev.filter((b) => b.id !== id));
-      setSelectedBatchId((prev) => (prev === id ? null : prev));
-    }
-  };
+  const handleDeleteBatch = (id: string, name: string) =>
+    setConfirming({
+      title: `Delete "${name}"?`,
+      body: "This deletes the merged video and its files. The original clips stay in your library.",
+      run: async () => {
+        const res = await fetch(`/api/batches/${id}`, { method: "DELETE" }).catch(() => null);
+        if (res?.ok) {
+          setBatches((prev) => prev.filter((b) => b.id !== id));
+          setSelectedBatchId((prev) => (prev === id ? null : prev));
+        } else setNotice(`Couldn't delete "${name}". Try again.`);
+      },
+    });
 
   const triggerBatchExport = async (batch: BatchJob, mode: "merge" | "zip") => {
     const resChoice = exportResByBatch[batch.id] ?? batch.targetResolution;
@@ -271,223 +255,208 @@ export function StudioHub() {
     }
   };
 
+  const needle = query.trim().toLowerCase();
+  const shownClips = needle
+    ? projects.filter((p) => p.title.toLowerCase().includes(needle))
+    : projects;
+  const isNew = !loading && !loadFailed && projects.length === 0 && batches.length === 0;
+
   return (
-    <div className="page-container">
-      <div className="hub-header compact-header">
-        <div className="min-w-0">
-          <h1 className="hub-title">Studio</h1>
-          <p className="hub-subtitle">
-            {projects.length} clip{projects.length === 1 ? "" : "s"} · {batches.length} merged
-          </p>
-        </div>
-        <button
-          type="button"
-          className="btn btn-primary touch-btn"
-          id="hub-upload-btn"
-          onClick={() => setUploadOpen(true)}
+    <div className="page-container hub">
+      <h1 className="sr-only">Home</h1>
+
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="video/*"
+        hidden
+        onChange={(e) => {
+          pickFiles(e.target.files);
+          e.target.value = "";
+        }}
+      />
+
+      <section className={`create${isNew ? " first-run" : ""}`} aria-label="Create">
+        <div
+          className={`create-main${dragging ? " dragging" : ""}`}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false);
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            pickFiles(e.dataTransfer.files);
+          }}
         >
-          <Upload size={15} />
-          New Video
-        </button>
-      </div>
-
-      {/* Quick-Create Command Strip */}
-      <div className="quick-strip" aria-label="Quick actions">
-        <button
-          type="button"
-          className="action-tile touch-btn"
-          onClick={() => setUploadOpen(true)}
-        >
-          <span className="action-tile-icon">
-            <Scissors size={18} />
-          </span>
-          <span className="action-tile-copy">
-            <strong>Auto-Cut Video</strong>
-            <span>Trim pauses &amp; add captions</span>
-          </span>
-          <ChevronRight size={15} className="action-tile-arrow" />
-        </button>
-
-        <Link href="/batch" className="action-tile touch-btn">
-          <span className="action-tile-icon">
-            <Layers size={18} />
-          </span>
-          <span className="action-tile-copy">
-            <strong>Batch Merge</strong>
-            <span>Combine up to 10 clips</span>
-          </span>
-          <ChevronRight size={15} className="action-tile-arrow" />
-        </Link>
-
-        <Link href="/teleprompter" className="action-tile touch-btn">
-          <span className="action-tile-icon">
-            <Mic size={18} />
-          </span>
-          <span className="action-tile-copy">
-            <strong>Teleprompter</strong>
-            <span>Record with scrolling script</span>
-          </span>
-          <ChevronRight size={15} className="action-tile-arrow" />
-        </Link>
-      </div>
-
-      {/* Library Bar: Clips / Merged Tabs */}
-      <div className="hub-library-bar">
-        <div className="hub-tabs" role="tablist" aria-label="Projects view">
+          <div className="create-copy">
+            <h2>{dragging ? "Drop it here" : "Edit a video"}</h2>
+            <p>
+              Cutiva cuts the pauses and mistakes, then adds captions.
+              <span className="desktop-only"> Drop a video here to start.</span>
+            </p>
+          </div>
           <button
             type="button"
-            role="tab"
-            aria-selected={hubTab === "clips"}
-            id="hub-tab-clips"
-            className={`hub-tab touch-btn${hubTab === "clips" ? " active" : ""}`}
-            onClick={() => setHubTab("clips")}
+            className="btn btn-primary btn-lg"
+            id="hub-upload-btn"
+            onClick={() => fileInputRef.current?.click()}
           >
-            <Film size={15} />
-            <span>Clips ({projects.length})</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={hubTab === "merged"}
-            id="hub-tab-merged"
-            className={`hub-tab touch-btn${hubTab === "merged" ? " active" : ""}`}
-            onClick={() => setHubTab("merged")}
-          >
-            <Layers size={15} />
-            <span>Merged ({batches.length})</span>
+            <Upload size={17} />
+            Choose video
           </button>
         </div>
-      </div>
+
+        <Link href="/teleprompter" className="create-alt">
+          <Mic size={19} />
+          <span>
+            <strong>Record</strong>
+            <span>Read your script on camera</span>
+          </span>
+          <ChevronRight size={16} className="create-alt-arrow" />
+        </Link>
+        <Link href="/batch" className="create-alt">
+          <Layers size={19} />
+          <span>
+            <strong>Merge clips</strong>
+            <span>Join up to 10 into one video</span>
+          </span>
+          <ChevronRight size={16} className="create-alt-arrow" />
+        </Link>
+      </section>
+
+      {notice && (
+        <div className="inline-alert error hub-notice" role="alert">
+          <span>{notice}</span>
+          <button
+            type="button"
+            className="btn btn-ghost btn-icon touch-icon"
+            aria-label="Dismiss"
+            onClick={() => setNotice("")}
+          >
+            <X size={15} />
+          </button>
+        </div>
+      )}
+
+      {!isNew && (
+        <div className="library-bar">
+          <h2>Your videos</h2>
+          <div className="segmented library-tabs" role="group" aria-label="Show">
+            <button
+              type="button"
+              aria-pressed={hubTab === "clips"}
+              id="hub-tab-clips"
+              className={hubTab === "clips" ? "active" : ""}
+              onClick={() => {
+                setHubTab("clips");
+                setNotice("");
+              }}
+            >
+              Clips <span>{projects.length}</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={hubTab === "merged"}
+              id="hub-tab-merged"
+              className={hubTab === "merged" ? "active" : ""}
+              onClick={() => {
+                setHubTab("merged");
+                setNotice("");
+              }}
+            >
+              Merged <span>{batches.length}</span>
+            </button>
+          </div>
+          {hubTab === "clips" && projects.length > 6 && (
+            <label className="library-search">
+              <Search size={15} />
+              <input
+                type="search"
+                aria-label="Search your clips"
+                placeholder="Search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </label>
+          )}
+        </div>
+      )}
 
       {loading ? (
-        <div className="loading-state">
-          <Loader2 size={16} />
-          Loading projects...
+        <div className="clip-grid" role="status" aria-label="Loading your videos">
+          {Array.from({ length: 5 }, (_, i) => (
+            <div key={i} className="clip-card skeleton">
+              <div className="clip-thumb" />
+              <div className="clip-info">
+                <span />
+                <span />
+              </div>
+            </div>
+          ))}
         </div>
+      ) : loadFailed && projects.length === 0 && batches.length === 0 ? (
+        <div className="library-empty">
+          <h3>Couldn&apos;t load your videos</h3>
+          <p>They are still saved. Check your connection and try again.</p>
+          <button
+            type="button"
+            className="btn btn-secondary touch-btn"
+            onClick={() => {
+              setLoading(true);
+              void loadData();
+            }}
+          >
+            Try again
+          </button>
+        </div>
+      ) : isNew ? (
+        <ol className="first-steps">
+          <li>
+            <strong>Choose a video</strong>
+            <span>One of you talking works best.</span>
+          </li>
+          <li>
+            <strong>Check the cut</strong>
+            <span>Nothing is lost. You can put any part back.</span>
+          </li>
+          <li>
+            <strong>Export</strong>
+            <span>Download it with captions, ready to post.</span>
+          </li>
+        </ol>
       ) : hubTab === "clips" ? (
-        projects.length === 0 ? (
-          <div className="panel-card empty-state">
-            <Film size={28} color="var(--amber)" />
-            <h3>No clips yet</h3>
-            <div className="hub-actions" style={{ justifyContent: "center" }}>
+        shownClips.length === 0 ? (
+          <div className="library-empty">
+            <h3>{needle ? `No clips match "${query.trim()}"` : "No clips yet"}</h3>
+            {needle ? (
               <button
                 type="button"
-                className="btn btn-primary touch-btn"
-                onClick={() => setUploadOpen(true)}
+                className="btn btn-secondary touch-btn"
+                onClick={() => setQuery("")}
               >
-                <Upload size={15} />
-                Upload Video
+                Clear search
               </button>
-              <Link href="/teleprompter" className="btn btn-secondary touch-btn">
-                <Mic size={15} />
-                Record
-              </Link>
-            </div>
+            ) : (
+              <p>Videos you upload or record appear here.</p>
+            )}
           </div>
         ) : (
-          <div className="projects-grid">
-            {projects.map((p) => {
-              const rawDur = p.timeline.duration;
-              const outDur = computeOutputDuration(p.timeline.segments);
-              const savedPct =
-                rawDur > 0 && outDur < rawDur - 0.1
-                  ? Math.round(((rawDur - outDur) / rawDur) * 100)
-                  : 0;
-              const exportCount = p.exports.length;
-
-              return (
-                <article key={p.id} className="project-card" id={`project-${p.id}`}>
-                  <Link href={`/editor/${p.id}`} className="project-thumb-wrap">
-                    <img
-                      src={p.thumbnailUrl}
-                      alt={p.title}
-                      className="project-thumb"
-                      loading="lazy"
-                    />
-                    <span className="project-play-badge" aria-hidden="true">
-                      <Play size={18} fill="currentColor" />
-                    </span>
-                    <div className="project-thumb-overlay">
-                      <span className="project-duration-pill">
-                        {formatTime(outDur)}
-                        {savedPct > 0 ? (
-                          <span className="saved-pill-accent"> -{savedPct}%</span>
-                        ) : null}
-                      </span>
-                      <span
-                        className={`badge ${
-                          p.sourceType === "demo"
-                            ? "badge-amber"
-                            : p.sourceType === "teleprompter"
-                              ? "badge-emerald"
-                              : "badge-neutral"
-                        }`}
-                      >
-                        {p.sourceType === "demo"
-                          ? "Demo"
-                          : p.sourceType === "teleprompter"
-                            ? "Record"
-                            : "Upload"}
-                      </span>
-                    </div>
-                  </Link>
-
-                  <div className="project-body">
-                    <Link href={`/editor/${p.id}`} className="project-title">
-                      {p.title}
-                    </Link>
-                    <div className="project-meta">
-                      <span>{p.timeline.exportConfig.aspectRatio}</span>
-                      <span>•</span>
-                      <span>
-                        {p.timeline.silences.length} pause
-                        {p.timeline.silences.length === 1 ? "" : "s"}
-                      </span>
-                      <span>•</span>
-                      <span>
-                        {p.timeline.highlights.length} hook
-                        {p.timeline.highlights.length === 1 ? "" : "s"}
-                      </span>
-                      {exportCount > 0 && (
-                        <>
-                          <span>•</span>
-                          <span style={{ color: "var(--emerald)" }}>
-                            {exportCount} export{exportCount > 1 ? "s" : ""}
-                          </span>
-                        </>
-                      )}
-                    </div>
-                    <div className="project-footer">
-                      <Link
-                        href={`/editor/${p.id}`}
-                        className="btn btn-secondary btn-sm touch-btn"
-                        id={`open-${p.id}`}
-                      >
-                        Edit
-                        <ArrowRight size={13} />
-                      </Link>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm btn-icon touch-icon"
-                        aria-label={`Delete ${p.title}`}
-                        onClick={() => void handleDelete(p.id, p.title)}
-                      >
-                        <Trash2 size={15} />
-                      </button>
-                    </div>
-                  </div>
-                </article>
-              );
-            })}
+          <div className="clip-grid">
+            {shownClips.map((clip) => (
+              <ClipCard key={clip.id} clip={clip} onDelete={() => handleDelete(clip)} />
+            ))}
           </div>
         )
       ) : batches.length === 0 ? (
-        <div className="panel-card empty-state">
-          <Layers size={28} color="var(--amber)" />
+        <div className="library-empty">
           <h3>No merged videos yet</h3>
-          <Link href="/batch" className="btn btn-primary touch-btn">
+          <p>Join several clips into one video and it appears here.</p>
+          <Link href="/batch" className="btn btn-secondary touch-btn">
             <Layers size={15} />
-            Go to Batch Merge
+            Merge clips
           </Link>
         </div>
       ) : (() => {
@@ -714,7 +683,7 @@ export function StudioHub() {
                               disabled={isExporting}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                void handleDeleteBatch(b.id, b.name);
+                                handleDeleteBatch(b.id, b.name);
                               }}
                             >
                               <Trash2 size={15} />
@@ -748,13 +717,8 @@ export function StudioHub() {
         const batchErr = exportingError[b.id];
 
         return (
-          <div
-            className="modal-backdrop"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) setSelectedBatchId(null);
-            }}
-          >
-            <div className="modal-card merged-theater-modal" role="dialog" aria-modal="true" aria-label={b.name}>
+          <Dialog label={b.name} onClose={() => setSelectedBatchId(null)}>
+            <div className="modal-card merged-theater-modal">
               <div className="modal-head">
                 <div className="min-w-0">
                   <h2 className="clamp-2" style={{ fontSize: 16 }}>{b.name}</h2>
@@ -1029,7 +993,7 @@ export function StudioHub() {
                       type="button"
                       className="btn btn-danger btn-sm touch-btn"
                       disabled={isExporting}
-                      onClick={() => void handleDeleteBatch(b.id, b.name)}
+                      onClick={() => handleDeleteBatch(b.id, b.name)}
                     >
                       <Trash2 size={14} />
                       Delete Batch
@@ -1038,136 +1002,27 @@ export function StudioHub() {
                 </div>
               </div>
             </div>
-          </div>
+          </Dialog>
         );
       })()}
 
-      {uploadOpen && (
-        <div
-          className="modal-backdrop"
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !uploading) setUploadOpen(false);
-          }}
-        >
-          <form className="modal-card" onSubmit={handleUploadSubmit}>
-            <div className="modal-head">
-              <h2>Upload Video</h2>
-              <button
-                type="button"
-                className="btn btn-ghost btn-icon touch-icon"
-                disabled={uploading}
-                onClick={() => setUploadOpen(false)}
-              >
-                <X size={16} />
-              </button>
-            </div>
-            <div className="modal-body">
-              <div
-                className={`dropzone${dragging ? " dragging" : ""}`}
-                onClick={() => fileInputRef.current?.click()}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setDragging(true);
-                }}
-                onDragLeave={() => setDragging(false)}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setDragging(false);
-                  handleFilePick(e.dataTransfer.files?.[0] ?? null);
-                }}
-              >
-                <Upload size={26} className="dropzone-icon" />
-                {selectedFile ? (
-                  <div>
-                    <div className="dropzone-title">{selectedFile.name}</div>
-                    <div className="dropzone-sub">
-                      {(selectedFile.size / (1024 * 1024)).toFixed(1)} MB · Tap to change
-                    </div>
-                  </div>
-                ) : (
-                  <div>
-                    <div className="dropzone-title">Tap to pick video</div>
-                    <div className="dropzone-sub">MP4, MOV, or WebM</div>
-                  </div>
-                )}
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="video/*"
-                  hidden
-                  onChange={(e) => handleFilePick(e.target.files?.[0] ?? null)}
-                />
-              </div>
+      {uploadFile && (
+        <UploadDialog
+          key={`${uploadFile.name}-${uploadFile.size}-${uploadFile.lastModified}`}
+          file={uploadFile}
+          onChangeFile={() => fileInputRef.current?.click()}
+          onClose={() => setUploadFile(null)}
+        />
+      )}
 
-              <div className="field">
-                <label htmlFor="upload-title">Title</label>
-                <input
-                  id="upload-title"
-                  className="input touch-input"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="e.g., Serum Review Take 2"
-                />
-              </div>
-
-              <div className="field">
-                <label htmlFor="upload-preset">Preset</label>
-                <select
-                  id="upload-preset"
-                  className="select touch-input"
-                  value={presetId}
-                  onChange={(e) => setPresetId(e.target.value)}
-                >
-                  {BRAND_PRESETS.map((pr) => (
-                    <option key={pr.id} value={pr.id}>
-                      {pr.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="field">
-                <label htmlFor="upload-script">Script (optional)</label>
-                <textarea
-                  id="upload-script"
-                  className="textarea"
-                  value={script}
-                  onChange={(e) => setScript(e.target.value)}
-                  placeholder="Paste script for tighter cuts & captions..."
-                />
-              </div>
-
-              {uploadError && <div className="inline-alert error">{uploadError}</div>}
-            </div>
-            <div className="modal-foot">
-              <button
-                type="button"
-                className="btn btn-secondary touch-btn"
-                disabled={uploading}
-                onClick={() => setUploadOpen(false)}
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="btn btn-primary touch-btn"
-                disabled={uploading || !selectedFile}
-              >
-                {uploading ? (
-                  <>
-                    <Loader2 size={14} />
-                    Processing…
-                  </>
-                ) : (
-                  <>
-                    <Scissors size={14} />
-                    Auto-Edit
-                  </>
-                )}
-              </button>
-            </div>
-          </form>
-        </div>
+      {confirming && (
+        <ConfirmDialog
+          title={confirming.title}
+          body={confirming.body}
+          confirmLabel="Delete"
+          onConfirm={confirming.run}
+          onClose={() => setConfirming(null)}
+        />
       )}
     </div>
   );

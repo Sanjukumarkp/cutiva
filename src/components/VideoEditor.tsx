@@ -21,6 +21,8 @@ import {
   ShieldAlert,
   Sparkles,
   Subtitles,
+  SkipBack,
+  SkipForward,
   Trash2,
   Undo2,
   Volume2,
@@ -29,6 +31,11 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CaptionPreview, OverlayLayer, Timecode, TranscriptFlow } from "./editor/PreviewLayers";
+import { TimelineDock } from "./editor/TimelineDock";
+import { useAutosave } from "./editor/useAutosave";
+import { createPlaybackClock } from "@/lib/playbackClock";
+import { nextKeptTime, toggleSegmentAt, trimSegment, uid } from "@/lib/timelineOps";
 import {
   CAPTION_PRESETS,
   CUT_MODE_PRESETS,
@@ -66,25 +73,6 @@ const QUICK_SYMBOLS = [
   { glyph: "TIP", label: "TIP badge" },
 ];
 
-function buildPreviewCaptionChunk(
-  timeline: TimelineState,
-  currentTime: number
-): { words: TimelineState["words"]; activeIndex: number } | null {
-  if (!timeline.captionStyle.enabled || timeline.words.length === 0) return null;
-  const activeWords = timeline.words.filter((w) => !w.deleted);
-  if (activeWords.length === 0) return null;
-
-  const wpl = Math.max(1, Math.min(6, timeline.captionStyle.wordsPerLine));
-  let idx = activeWords.findIndex(
-    (w) => currentTime >= w.start - 0.06 && currentTime <= w.end + 0.14
-  );
-  if (idx < 0) return null;
-
-  const chunkStart = Math.floor(idx / wpl) * wpl;
-  const chunk = activeWords.slice(chunkStart, chunkStart + wpl);
-  return { words: chunk, activeIndex: idx - chunkStart };
-}
-
 export function VideoEditor({ projectId }: { projectId: string }) {
   const [project, setProject] = useState<ProjectRecord | null>(null);
   const [timeline, setTimeline] = useState<TimelineState | null>(null);
@@ -93,7 +81,6 @@ export function VideoEditor({ projectId }: { projectId: string }) {
   const [planTier, setPlanTier] = useState<PlanTier>("pro");
 
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [leftTab, setLeftTab] = useState<LeftTab>("autocut");
   const [mobileTab, setMobileTab] = useState<MobileTab>("preview");
@@ -101,12 +88,18 @@ export function VideoEditor({ projectId }: { projectId: string }) {
 
   // Playback state
   const videoRef = useRef<HTMLVideoElement>(null);
-  const timelineWrapRef = useRef<HTMLDivElement>(null);
   const [playing, setPlaying] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
+  const [clock] = useState(createPlaybackClock);
+  const [selectedSegId, setSelectedSegId] = useState<string | null>(null);
   const [muted, setMuted] = useState(false);
   const [showSafeZone, setShowSafeZone] = useState(false);
-  const [zoom, setZoom] = useState(1);
+  const [agentOpen, setAgentOpen] = useState(false);
+
+  // Newest timeline, readable from event handlers that must stay stable
+  const timelineRef = useRef<TimelineState | null>(null);
+  const lastEdit = useRef({ key: "", at: 0 });
+  const pendingSeek = useRef<number | null>(null);
+  const autosave = useAutosave(projectId);
 
   // Agent state
   const agentLogRef = useRef<HTMLDivElement>(null);
@@ -116,9 +109,7 @@ export function VideoEditor({ projectId }: { projectId: string }) {
   const [toast, setToast] = useState<string>("");
 
   // Transcript inline text editing
-  const [transcriptMode, setTranscriptMode] = useState<"cut" | "edit">("cut");
-  const [editingWordId, setEditingWordId] = useState<string | null>(null);
-  const [editingWordDraft, setEditingWordDraft] = useState("");
+  const [transcriptMode, setTranscriptMode] = useState<"seek" | "cut" | "edit">("seek");
   const [findText, setFindText] = useState("");
   const [replaceText, setReplaceText] = useState("");
 
@@ -174,167 +165,242 @@ export function VideoEditor({ projectId }: { projectId: string }) {
     void loadData();
   }, [loadData]);
 
-  const persistTimeline = useCallback(
-    async (nextTimeline: TimelineState, nextTitle?: string) => {
-      setSaving(true);
+  useEffect(() => {
+    timelineRef.current = timeline;
+  }, [timeline]);
+
+  const saveTitle = useCallback(
+    async (title: string) => {
       try {
         const res = await fetch(`/api/projects/${projectId}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            timeline: nextTimeline,
-            ...(nextTitle !== undefined ? { title: nextTitle } : {}),
-          }),
+          body: JSON.stringify({ title }),
         });
-        if (res.ok) {
-          const data = await res.json();
-          setProject(data.project);
-        }
-      } finally {
-        setSaving(false);
+        if (!res.ok) throw new Error("save failed");
+        setProject((p) => (p ? { ...p, title } : p));
+      } catch {
+        showToast("Couldn't save the title. Try again.");
       }
     },
-    [projectId]
+    [projectId, showToast]
   );
 
+  /**
+   * Applies an edit and queues a save. Edits sharing a mergeKey within a second,
+   * such as one slider drag, become a single undo step.
+   */
   const commitTimeline = useCallback(
-    (next: TimelineState, pushUndo = true) => {
-      if (!timeline) return;
-      if (pushUndo) {
-        setHistory((h) => [...h.slice(-24), timeline]);
-        setFuture([]);
-      }
+    (next: TimelineState, mergeKey = "") => {
+      const prev = timelineRef.current;
+      if (!prev || next === prev) return;
+      const now = Date.now();
+      const merge =
+        mergeKey !== "" && lastEdit.current.key === mergeKey && now - lastEdit.current.at < 1000;
+      lastEdit.current = { key: mergeKey, at: now };
+      if (!merge) setHistory((h) => [...h.slice(-49), prev]);
+      setFuture([]);
+      timelineRef.current = next;
       setTimeline(next);
-      void persistTimeline(next);
+      autosave.schedule(next);
     },
-    [persistTimeline, timeline]
+    [autosave]
   );
 
-  const undo = useCallback(() => {
-    if (!timeline || history.length === 0) return;
-    const prev = history[history.length - 1];
-    setHistory((h) => h.slice(0, -1));
-    setFuture((f) => [timeline, ...f.slice(0, 24)]);
-    setTimeline(prev);
-    void persistTimeline(prev);
-    showToast("Undid last change");
-  }, [history, persistTimeline, showToast, timeline]);
+  const travel = useCallback(
+    (dir: "undo" | "redo") => {
+      const current = timelineRef.current;
+      const from = dir === "undo" ? history : future;
+      if (!current || from.length === 0) return;
+      const target = dir === "undo" ? from[from.length - 1] : from[0];
+      if (dir === "undo") {
+        setHistory(from.slice(0, -1));
+        setFuture((f) => [current, ...f.slice(0, 49)]);
+      } else {
+        setFuture(from.slice(1));
+        setHistory((h) => [...h.slice(-49), current]);
+      }
+      lastEdit.current = { key: "", at: 0 };
+      timelineRef.current = target;
+      setTimeline(target);
+      autosave.schedule(target);
+      showToast(dir === "undo" ? "Undid last change" : "Redid change");
+    },
+    [autosave, future, history, showToast]
+  );
+  const undo = useCallback(() => travel("undo"), [travel]);
+  const redo = useCallback(() => travel("redo"), [travel]);
 
-  const redo = useCallback(() => {
-    if (!timeline || future.length === 0) return;
-    const next = future[0];
-    setFuture((f) => f.slice(1));
-    setHistory((h) => [...h.slice(-24), timeline]);
-    setTimeline(next);
-    void persistTimeline(next);
-    showToast("Redid change");
-  }, [future, persistTimeline, showToast, timeline]);
-
-  // Auto-skip disabled/cut segments during real proxy playback
-  const handleTimeUpdate = useCallback(() => {
+  /** Jumps over footage that won't be exported, so playback matches the final cut. */
+  const syncPlayback = useCallback(() => {
     const v = videoRef.current;
-    if (!v || !timeline) return;
+    const tl = timelineRef.current;
+    if (!v || !tl || v.seeking || pendingSeek.current !== null) return;
     const t = v.currentTime;
-    setCurrentTime(t);
-
     if (!v.paused) {
-      const insideDisabled = timeline.segments.find(
-        (s) => !s.enabled && t >= s.sourceStart + 0.02 && t < s.sourceEnd - 0.04
-      );
-      if (insideDisabled) {
-        const nextEnabled = timeline.segments
-          .filter((s) => s.enabled && s.sourceStart >= insideDisabled.sourceEnd - 0.05)
-          .sort((a, b) => a.sourceStart - b.sourceStart)[0];
-        if (nextEnabled) {
-          v.currentTime = nextEnabled.sourceStart;
-          setCurrentTime(nextEnabled.sourceStart);
-        } else {
-          v.pause();
-          setPlaying(false);
-        }
+      const jump = nextKeptTime(tl.segments, t);
+      if (jump === "end") {
+        v.pause();
+      } else if (jump !== null) {
+        v.currentTime = jump;
+        clock.set(jump);
+        return;
       }
     }
-  }, [timeline]);
+    clock.set(t);
+  }, [clock]);
 
-  const seekTo = useCallback((t: number) => {
+  // Follow the video on every screen refresh while it plays
+  useEffect(() => {
+    if (!playing) return;
+    let frame = requestAnimationFrame(function tick() {
+      syncPlayback();
+      frame = requestAnimationFrame(tick);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [playing, syncPlayback]);
+
+  // While scrubbing, only the newest position is sent to the video decoder
+  const seekTo = useCallback(
+    (t: number) => {
+      const v = videoRef.current;
+      if (!v) return;
+      const max = Number.isFinite(v.duration) ? v.duration : timelineRef.current?.duration ?? 0;
+      const clamped = Math.max(0, Math.min(max, t));
+      clock.set(clamped);
+      if (v.seeking) pendingSeek.current = clamped;
+      else v.currentTime = clamped;
+    },
+    [clock]
+  );
+
+  const handleSeeked = useCallback(() => {
     const v = videoRef.current;
-    if (!v) return;
-    const clamped = Math.max(0, Math.min(v.duration || 9999, t));
-    v.currentTime = clamped;
-    setCurrentTime(clamped);
+    if (!v || pendingSeek.current === null) return;
+    const t = pendingSeek.current;
+    pendingSeek.current = null;
+    v.currentTime = t;
   }, []);
 
   const togglePlay = useCallback(() => {
     const v = videoRef.current;
-    if (!v || !timeline) return;
-    if (v.paused) {
-      // Jump to first enabled segment if parked at a cut or the end
-      const activeAtNow = timeline.segments.some(
-        (s) => s.enabled && v.currentTime >= s.sourceStart && v.currentTime < s.sourceEnd - 0.05
-      );
-      if (!activeAtNow) {
-        const next =
-          timeline.segments
-            .filter((s) => s.enabled && s.sourceEnd > v.currentTime + 0.05)
-            .sort((a, b) => a.sourceStart - b.sourceStart)[0] ??
-          timeline.segments.find((s) => s.enabled);
-        if (next) v.currentTime = next.sourceStart;
-      }
-      void v.play();
-      setPlaying(true);
-    } else {
+    const tl = timelineRef.current;
+    if (!v || !tl) return;
+    if (!v.paused) {
       v.pause();
-      setPlaying(false);
+      return;
     }
-  }, [timeline]);
+    const atEnd = v.ended || v.currentTime >= tl.duration - 0.05;
+    const jump = nextKeptTime(tl.segments, atEnd ? 0 : v.currentTime);
+    const start =
+      jump === "end" ? tl.segments.find((s) => s.enabled)?.sourceStart : jump ?? (atEnd ? 0 : null);
+    if (start !== null && start !== undefined) {
+      v.currentTime = start;
+      clock.set(start);
+    }
+    v.play().catch(() => showToast("Your browser blocked playback. Press play again."));
+  }, [clock, showToast]);
 
   const splitAtPlayhead = useCallback(() => {
-    if (!timeline) return;
-    const t = Number(currentTime.toFixed(3));
-    const idx = timeline.segments.findIndex(
+    const tl = timelineRef.current;
+    if (!tl) return;
+    const t = Number(clock.get().toFixed(3));
+    const idx = tl.segments.findIndex(
       (s) => t > s.sourceStart + 0.15 && t < s.sourceEnd - 0.15
     );
     if (idx < 0) {
-      showToast("Move playhead inside a segment to split");
+      showToast("Move the playhead inside a clip to split it");
       return;
     }
-    const target = timeline.segments[idx];
-    const left: Segment = {
-      ...target,
-      id: `${target.id}_l_${Date.now()}`,
-      sourceEnd: t,
-    };
-    const right: Segment = {
-      ...target,
-      id: `${target.id}_r_${Date.now()}`,
-      sourceStart: t,
-    };
-    const nextSegs = [...timeline.segments];
+    const target = tl.segments[idx];
+    const left: Segment = { ...target, id: uid("seg"), sourceEnd: t };
+    const right: Segment = { ...target, id: uid("seg"), sourceStart: t };
+    const nextSegs = [...tl.segments];
     nextSegs.splice(idx, 1, left, right);
-    commitTimeline({ ...timeline, segments: nextSegs });
+    commitTimeline({ ...tl, segments: nextSegs });
+    setSelectedSegId(right.id);
     showToast(`Split clip at ${formatTime(t)}`);
-  }, [commitTimeline, currentTime, showToast, timeline]);
+  }, [clock, commitTimeline, showToast]);
+
+  const toggleSegment = useCallback(
+    (segId: string) => {
+      const tl = timelineRef.current;
+      if (tl) commitTimeline({ ...tl, ...toggleSegmentAt(tl.segments, tl.words, segId) });
+    },
+    [commitTimeline]
+  );
+
+  const handleTrim = useCallback(
+    (segId: string, edge: "start" | "end", t: number) => {
+      const tl = timelineRef.current;
+      if (!tl) return;
+      const next = trimSegment(tl.segments, tl.words, segId, edge, t);
+      if (next.segments !== tl.segments) commitTimeline({ ...tl, ...next });
+    },
+    [commitTimeline]
+  );
 
   // Keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      if (e.code === "Space") {
-        e.preventDefault();
-        togglePlay();
-      } else if (e.key.toLowerCase() === "s" && !e.metaKey && !e.ctrlKey) {
-        e.preventDefault();
-        splitAtPlayhead();
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+      const el = e.target as HTMLElement;
+      const typing =
+        el.tagName === "TEXTAREA" ||
+        el.tagName === "SELECT" ||
+        (el.tagName === "INPUT" &&
+          !["range", "checkbox"].includes((el as HTMLInputElement).type));
+      if (typing || exportOpen) return;
+      const onSlider = el.tagName === "INPUT";
+      const mod = e.metaKey || e.ctrlKey;
+      const key = e.key.toLowerCase();
+      if (mod && key === "z") {
         e.preventDefault();
         if (e.shiftKey) redo();
         else undo();
+      } else if (mod || e.altKey) {
+        return;
+      } else if (e.code === "Space" && (el as HTMLInputElement).type !== "checkbox") {
+        e.preventDefault();
+        if (!e.repeat) togglePlay();
+      } else if (key === "s") {
+        e.preventDefault();
+        splitAtPlayhead();
+      } else if ((key === "arrowleft" || key === "arrowright") && !onSlider) {
+        e.preventDefault();
+        seekTo(clock.get() + (key === "arrowleft" ? -1 : 1) * (e.shiftKey ? 5 : 1));
+      } else if (key === "delete" || key === "backspace") {
+        const seg = timelineRef.current?.segments.find((s) => s.id === selectedSegId);
+        if (seg?.enabled) {
+          e.preventDefault();
+          toggleSegment(seg.id);
+        }
+      } else if (key === "escape") {
+        setSelectedSegId(null);
+      }
+    };
+    // A focused button also "clicks" on Space keyup; Space is play/pause here.
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "Space" && (e.target as HTMLElement).tagName === "BUTTON" && !exportOpen) {
+        e.preventDefault();
       }
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [redo, splitAtPlayhead, togglePlay, undo]);
+    window.addEventListener("keyup", onKeyUp);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keyup", onKeyUp);
+    };
+  }, [
+    clock,
+    exportOpen,
+    redo,
+    seekTo,
+    selectedSegId,
+    splitAtPlayhead,
+    togglePlay,
+    toggleSegment,
+    undo,
+  ]);
 
   const runAgent = useCallback(
     async (payload: {
@@ -348,16 +414,18 @@ export function VideoEditor({ projectId }: { projectId: string }) {
       prompt?: string;
       highlightId?: string;
     }) => {
-      if (!timeline) return;
+      const sent = timelineRef.current;
+      if (!sent) return;
       setAgentBusy(true);
       try {
+        await autosave.flush();
         const res = await fetch(`/api/projects/${projectId}/agent`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             ...payload,
-            autoCutSettings: timeline.autoCut,
-            timeline,
+            autoCutSettings: sent.autoCut,
+            timeline: sent,
           }),
         });
         const data = await res.json();
@@ -365,34 +433,27 @@ export function VideoEditor({ projectId }: { projectId: string }) {
           showToast(data.error ?? "Agent command failed");
           return;
         }
-        setHistory((h) => [...h.slice(-24), timeline]);
+        const before = timelineRef.current ?? sent;
+        setHistory((h) => [...h.slice(-49), before]);
         setFuture([]);
         setProject(data.project);
+        timelineRef.current = data.project.timeline;
         setTimeline(data.project.timeline);
+        // If something else was edited while the agent worked, make its result win.
+        if (autosave.isDirty()) autosave.schedule(data.project.timeline);
         setAgentWarning(data.result.warning ?? "");
         showToast(data.result.warning ? "Warning: >75% words cut" : data.result.actionSummary);
+      } catch {
+        showToast("Couldn't reach the server. Try again.");
       } finally {
         setAgentBusy(false);
       }
     },
-    [projectId, showToast, timeline]
+    [autosave, projectId, showToast]
   );
 
-  const toggleSegment = (segId: string) => {
-    if (!timeline) return;
-    const nextSegs = timeline.segments.map((s) =>
-      s.id === segId ? { ...s, enabled: !s.enabled } : s
-    );
-    const updatedWords = timeline.words.map((w) => {
-      const mid = (w.start + w.end) / 2;
-      const seg = nextSegs.find((s) => mid >= s.sourceStart && mid < s.sourceEnd);
-      if (!seg) return w;
-      return { ...w, deleted: !seg.enabled };
-    });
-    commitTimeline({ ...timeline, segments: nextSegs, words: updatedWords });
-  };
-
-  const toggleWordCut = (wordId: string) => {
+  const toggleWordCut = useCallback((wordId: string) => {
+    const timeline = timelineRef.current;
     if (!timeline) return;
     const word = timeline.words.find((w) => w.id === wordId);
     if (!word) return;
@@ -413,12 +474,12 @@ export function VideoEditor({ projectId }: { projectId: string }) {
         if (word.start - seg.sourceStart >= 0.08) {
           rebuilt.push({
             ...seg,
-            id: `${seg.id}_wl_${rebuilt.length}`,
+            id: uid("seg"),
             sourceEnd: Number(word.start.toFixed(3)),
           });
         }
         rebuilt.push({
-          id: `seg_mcut_${Date.now()}_${rebuilt.length}`,
+          id: uid("seg_mcut"),
           sourceStart: Number(Math.max(seg.sourceStart, word.start).toFixed(3)),
           sourceEnd: Number(Math.min(seg.sourceEnd, word.end).toFixed(3)),
           enabled: false,
@@ -428,7 +489,7 @@ export function VideoEditor({ projectId }: { projectId: string }) {
         if (seg.sourceEnd - word.end >= 0.08) {
           rebuilt.push({
             ...seg,
-            id: `${seg.id}_wr_${rebuilt.length}`,
+            id: uid("seg"),
             sourceStart: Number(word.end.toFixed(3)),
           });
         }
@@ -445,10 +506,10 @@ export function VideoEditor({ projectId }: { projectId: string }) {
     }
 
     commitTimeline({ ...timeline, words: updatedWords, segments: nextSegs });
-  };
+  }, [commitTimeline]);
 
-  const saveWordText = (wordId: string, nextRaw: string) => {
-    setEditingWordId(null);
+  const saveWordText = useCallback((wordId: string, nextRaw: string) => {
+    const timeline = timelineRef.current;
     if (!timeline) return;
     const cleaned = nextRaw.trim();
     if (!cleaned) return;
@@ -459,7 +520,7 @@ export function VideoEditor({ projectId }: { projectId: string }) {
     );
     commitTimeline({ ...timeline, words: updatedWords });
     showToast(`Updated caption word → "${cleaned}"`);
-  };
+  }, [commitTimeline, showToast]);
 
   const applyFindReplace = () => {
     if (!timeline || !findText.trim()) return;
@@ -502,6 +563,7 @@ export function VideoEditor({ projectId }: { projectId: string }) {
     setExporting(true);
     setExportError("");
     try {
+      await autosave.flush();
       const res = await fetch(`/api/projects/${projectId}/export`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -535,7 +597,7 @@ export function VideoEditor({ projectId }: { projectId: string }) {
   const addSymbolOverlay = (glyph: string, label: string) => {
     if (!timeline) return;
     const item: OverlayItem = {
-      id: `ov_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      id: uid("ov"),
       type: "symbol",
       srcOrGlyph: glyph,
       label,
@@ -567,7 +629,7 @@ export function VideoEditor({ projectId }: { projectId: string }) {
         return;
       }
       const item: OverlayItem = {
-        id: `ov_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        id: uid("ov"),
         type: "image",
         srcOrGlyph: data.url,
         label: data.label || file.name,
@@ -587,10 +649,31 @@ export function VideoEditor({ projectId }: { projectId: string }) {
     }
   };
 
-  const updateOverlay = (id: string, patch: Partial<OverlayItem>) => {
-    if (!timeline) return;
-    const next = overlays.map((o) => (o.id === id ? { ...o, ...patch } : o));
-    commitTimeline({ ...timeline, overlays: next });
+  const updateOverlay = useCallback(
+    (id: string, patch: Partial<OverlayItem>) => {
+      const tl = timelineRef.current;
+      if (!tl) return;
+      const next = (tl.overlays ?? []).map((o) => (o.id === id ? { ...o, ...patch } : o));
+      commitTimeline({ ...tl, overlays: next }, `overlay:${id}:${Object.keys(patch).join()}`);
+    },
+    [commitTimeline]
+  );
+  const selectOverlay = useCallback((id: string) => {
+    setSelectedOverlayId(id);
+    setLeftTab("overlays");
+  }, []);
+  const moveOverlay = useCallback(
+    (id: string, x: number, y: number) => updateOverlay(id, { x, y }),
+    [updateOverlay]
+  );
+
+  /** SRT and OTIO files are built from the saved project, so save first. */
+  const downloadAfterSave = async (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (!autosave.isDirty()) return;
+    e.preventDefault();
+    const href = e.currentTarget.href;
+    if (await autosave.flush()) window.location.assign(href);
+    else showToast("Couldn't save your latest edits, so the download was stopped.");
   };
 
   const removeOverlay = (id: string) => {
@@ -602,11 +685,6 @@ export function VideoEditor({ projectId }: { projectId: string }) {
     }
   };
 
-  const activeCaption = useMemo(
-    () => (timeline ? buildPreviewCaptionChunk(timeline, currentTime) : null),
-    [timeline, currentTime]
-  );
-
   const outputDuration = useMemo(
     () => (timeline ? computeOutputDuration(timeline.segments) : 0),
     [timeline]
@@ -617,7 +695,7 @@ export function VideoEditor({ projectId }: { projectId: string }) {
   if (loading) {
     return (
       <div style={{ padding: 64, textAlign: "center", color: "var(--text-muted)" }}>
-        <Loader2 size={20} style={{ margin: "0 auto 10px" }} />
+        <Loader2 size={20} className="spin" style={{ margin: "0 auto 10px" }} />
         <div>Loading AI Video Editor...</div>
       </div>
     );
@@ -646,9 +724,7 @@ export function VideoEditor({ projectId }: { projectId: string }) {
 
   const savedSec = Math.max(0, dur - outputDuration);
   const savedPct = dur > 0 ? Math.round((savedSec / dur) * 100) : 0;
-  const tickStep = dur > 45 ? 5 : dur > 18 ? 2 : 1;
-  const ticks: number[] = [];
-  for (let t = 0; t <= Math.ceil(dur); t += tickStep) ticks.push(t);
+  const mobilePanel = mobileTab !== "preview";
 
   return (
     <div className="editor-shell">
@@ -665,15 +741,35 @@ export function VideoEditor({ projectId }: { projectId: string }) {
             onChange={(e) => setTitleDraft(e.target.value)}
             onBlur={() => {
               if (titleDraft.trim() && titleDraft !== project.title) {
-                void persistTimeline(timeline, titleDraft.trim());
+                void saveTitle(titleDraft.trim());
               }
             }}
           />
-          <span className="badge badge-neutral">
-            {saving ? "Saving…" : `${formatTime(outputDuration)} output`}
-          </span>
+          <button
+            type="button"
+            className={`save-status ${autosave.status}`}
+            disabled={autosave.status !== "error"}
+            onClick={() => void autosave.flush()}
+            aria-live="polite"
+          >
+            {autosave.status === "error" ? (
+              <ShieldAlert size={13} />
+            ) : autosave.status === "saving" ? (
+              <Loader2 size={13} className="spin" />
+            ) : (
+              <Check size={13} />
+            )}
+            <span>
+              {autosave.status === "error"
+                ? "Not saved. Retry"
+                : autosave.status === "saving"
+                  ? "Saving"
+                  : "Saved"}
+            </span>
+          </button>
+          <span className="badge badge-neutral">{formatTime(outputDuration)} final</span>
           {savedPct > 0 && (
-            <span className="badge badge-emerald">-{savedPct}% trimmed</span>
+            <span className="badge badge-emerald">{savedPct}% trimmed</span>
           )}
         </div>
 
@@ -719,10 +815,21 @@ export function VideoEditor({ projectId }: { projectId: string }) {
         <div className="editor-topbar-right">
           <button
             type="button"
-            className="btn btn-secondary btn-sm"
+            className={`btn btn-secondary btn-sm agent-toggle${agentOpen ? " on" : ""}`}
+            aria-expanded={agentOpen}
+            onClick={() => setAgentOpen((o) => !o)}
+          >
+            <Sparkles size={14} />
+            AI Agent
+          </button>
+          <button
+            type="button"
+            className={`btn btn-secondary btn-sm${showSafeZone ? " on" : ""}`}
+            aria-pressed={showSafeZone}
+            title="Show where TikTok, Reels and Shorts buttons cover the video"
             onClick={() => setShowSafeZone((s) => !s)}
           >
-            {showSafeZone ? "Hide Safe Zone" : "Safe Zone"}
+            Safe zone
           </button>
           <button
             type="button"
@@ -740,7 +847,7 @@ export function VideoEditor({ projectId }: { projectId: string }) {
       </div>
 
       {/* Main 3-Pane Workspace */}
-      <div className="editor-main">
+      <div className={`editor-main${mobilePanel ? " mobile-panel-open" : ""}`}>
         {/* Left Inspector */}
         <aside
           className={`editor-pane editor-pane-left${
@@ -814,7 +921,7 @@ export function VideoEditor({ projectId }: { projectId: string }) {
                           id={`cut-mode-${mode}`}
                           className={`cut-pill touch-btn${active ? " active" : ""}`}
                           onClick={() =>
-                            setTimeline({
+                            commitTimeline({
                               ...timeline,
                               autoCut: {
                                 ...timeline.autoCut,
@@ -837,7 +944,7 @@ export function VideoEditor({ projectId }: { projectId: string }) {
                         type="checkbox"
                         checked={timeline.autoCut.preserveBRoll ?? true}
                         onChange={(e) =>
-                          setTimeline({
+                          commitTimeline({
                             ...timeline,
                             autoCut: {
                               ...timeline.autoCut,
@@ -882,13 +989,13 @@ export function VideoEditor({ projectId }: { projectId: string }) {
                           step={0.05}
                           value={timeline.autoCut.silenceThresholdSec}
                           onChange={(e) =>
-                            setTimeline({
+                            commitTimeline({
                               ...timeline,
                               autoCut: {
                                 ...timeline.autoCut,
                                 silenceThresholdSec: Number(e.target.value),
                               },
-                            })
+                            }, "silence")
                           }
                         />
                       </div>
@@ -905,13 +1012,13 @@ export function VideoEditor({ projectId }: { projectId: string }) {
                           step={20}
                           value={timeline.autoCut.startPaddingMs ?? 120}
                           onChange={(e) =>
-                            setTimeline({
+                            commitTimeline({
                               ...timeline,
                               autoCut: {
                                 ...timeline.autoCut,
                                 startPaddingMs: Number(e.target.value),
                               },
-                            })
+                            }, "startPad")
                           }
                         />
                       </div>
@@ -928,13 +1035,13 @@ export function VideoEditor({ projectId }: { projectId: string }) {
                           step={20}
                           value={timeline.autoCut.endPaddingMs ?? 200}
                           onChange={(e) =>
-                            setTimeline({
+                            commitTimeline({
                               ...timeline,
                               autoCut: {
                                 ...timeline.autoCut,
                                 endPaddingMs: Number(e.target.value),
                               },
-                            })
+                            }, "endPad")
                           }
                         />
                       </div>
@@ -1092,14 +1199,19 @@ export function VideoEditor({ projectId }: { projectId: string }) {
                   <div className="segmented" style={{ width: "fit-content" }}>
                     <button
                       type="button"
+                      id="transcript-mode-seek"
+                      className={transcriptMode === "seek" ? "active" : ""}
+                      onClick={() => setTranscriptMode("seek")}
+                    >
+                      Jump to
+                    </button>
+                    <button
+                      type="button"
                       id="transcript-mode-cut"
                       className={transcriptMode === "cut" ? "active" : ""}
-                      onClick={() => {
-                        setTranscriptMode("cut");
-                        setEditingWordId(null);
-                      }}
+                      onClick={() => setTranscriptMode("cut")}
                     >
-                      Seek / Cut
+                      Cut words
                     </button>
                     <button
                       type="button"
@@ -1107,7 +1219,7 @@ export function VideoEditor({ projectId }: { projectId: string }) {
                       className={transcriptMode === "edit" ? "active" : ""}
                       onClick={() => setTranscriptMode("edit")}
                     >
-                      Edit Text
+                      Fix text
                     </button>
                   </div>
 
@@ -1146,79 +1258,20 @@ export function VideoEditor({ projectId }: { projectId: string }) {
 
                 <p style={{ fontSize: 12, color: "var(--text-muted)" }}>
                   {transcriptMode === "edit"
-                    ? "Click any word to fix brand spelling, prices, or discount codes. Press Enter to save directly to captions & SRT."
-                    : "Click to seek, double-click (or Shift+click) any word to soft-cut or restore it from the video."}
+                    ? "Select a word to correct its spelling in the captions. Press Enter to save."
+                    : transcriptMode === "cut"
+                      ? "Select a word to cut it from the video. Select it again to put it back."
+                      : "Select a word to jump to that moment."}
                 </p>
 
-                <div className="transcript-flow">
-                  {timeline.words.map((w) => {
-                    const isActive =
-                      currentTime >= w.start - 0.04 && currentTime <= w.end + 0.08;
-                    const isEditing = editingWordId === w.id;
-
-                    if (isEditing) {
-                      return (
-                        <input
-                          key={w.id}
-                          autoFocus
-                          className="word-inline-input"
-                          style={{
-                            width: `${Math.max(4, editingWordDraft.length + 1)}ch`,
-                          }}
-                          value={editingWordDraft}
-                          onChange={(e) => setEditingWordDraft(e.target.value)}
-                          onBlur={() => saveWordText(w.id, editingWordDraft)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              e.preventDefault();
-                              saveWordText(w.id, editingWordDraft);
-                            } else if (e.key === "Escape") {
-                              setEditingWordId(null);
-                            }
-                          }}
-                        />
-                      );
-                    }
-
-                    const cls = [
-                      "word-chip",
-                      transcriptMode === "edit" ? "edit-mode" : "",
-                      isActive ? "active" : "",
-                      w.isFiller && !w.deleted ? "filler" : "",
-                      w.deleted ? "deleted" : "",
-                    ]
-                      .filter(Boolean)
-                      .join(" ");
-
-                    return (
-                      <button
-                        key={w.id}
-                        type="button"
-                        className={cls}
-                        title={
-                          transcriptMode === "edit"
-                            ? `Click to edit "${w.text}"`
-                            : `${formatTime(w.start)} — Double-click to ${w.deleted ? "restore" : "cut"}`
-                        }
-                        onClick={(e) => {
-                          if (transcriptMode === "edit") {
-                            setEditingWordId(w.id);
-                            setEditingWordDraft(w.text);
-                          } else if (e.shiftKey) {
-                            toggleWordCut(w.id);
-                          } else {
-                            seekTo(w.start);
-                          }
-                        }}
-                        onDoubleClick={() => {
-                          if (transcriptMode === "cut") toggleWordCut(w.id);
-                        }}
-                      >
-                        {w.text}
-                      </button>
-                    );
-                  })}
-                </div>
+                <TranscriptFlow
+                  clock={clock}
+                  words={timeline.words}
+                  mode={transcriptMode}
+                  onSeek={seekTo}
+                  onToggleCut={toggleWordCut}
+                  onSaveText={saveWordText}
+                />
               </div>
             )}
 
@@ -1298,7 +1351,7 @@ export function VideoEditor({ projectId }: { projectId: string }) {
                             ...timeline.captionStyle,
                             wordsPerLine: Number(e.target.value),
                           },
-                        })
+                        }, "wordsPerLine")
                       }
                     />
                   </div>
@@ -1321,7 +1374,7 @@ export function VideoEditor({ projectId }: { projectId: string }) {
                             ...timeline.captionStyle,
                             fontSize: Number(e.target.value),
                           },
-                        })
+                        }, "fontSize")
                       }
                     />
                   </div>
@@ -1344,7 +1397,7 @@ export function VideoEditor({ projectId }: { projectId: string }) {
                             ...timeline.captionStyle,
                             positionY: Number(e.target.value),
                           },
-                        })
+                        }, "positionY")
                       }
                     />
                   </div>
@@ -1386,6 +1439,7 @@ export function VideoEditor({ projectId }: { projectId: string }) {
 
                   <a
                     href={`/api/projects/${project.id}/srt`}
+                onClick={(e) => void downloadAfterSave(e)}
                     className="btn btn-secondary btn-sm touch-btn"
                   >
                     <Subtitles size={13} />
@@ -1422,7 +1476,7 @@ export function VideoEditor({ projectId }: { projectId: string }) {
                   >
                     {overlayUploading ? (
                       <>
-                        <Loader2 size={15} />
+                        <Loader2 size={15} className="spin" />
                         Uploading…
                       </>
                     ) : (
@@ -1608,7 +1662,9 @@ export function VideoEditor({ projectId }: { projectId: string }) {
 
         {/* Center Video Preview Stage */}
         <section
-          className={`editor-stage${mobileTab === "preview" ? " mobile-visible" : ""}`}
+          className={`editor-stage${mobileTab === "preview" ? " mobile-visible" : ""}${
+            ["autocut", "captions", "overlays"].includes(mobileTab) ? " mobile-compact" : ""
+          }`}
         >
           <div className={`video-frame-wrap ${aspectClass}`}>
             <video
@@ -1617,84 +1673,36 @@ export function VideoEditor({ projectId }: { projectId: string }) {
               className="video-el"
               muted={muted}
               playsInline
-              onTimeUpdate={handleTimeUpdate}
+              poster={project.thumbnailUrl}
+              preload="auto"
+              onTimeUpdate={syncPlayback}
+              onSeeked={handleSeeked}
+              onPlay={() => setPlaying(true)}
+              onPause={() => setPlaying(false)}
               onEnded={() => setPlaying(false)}
               onClick={togglePlay}
             />
 
-            {activeCaption && (
-              <div
-                className="caption-overlay"
-                style={{
-                  top: `${timeline.captionStyle.positionY * 100}%`,
-                  fontSize: `${Math.max(14, Math.round(timeline.captionStyle.fontSize * 0.48))}px`,
-                  fontWeight: timeline.captionStyle.fontWeight,
-                }}
-              >
-                <span
-                  className={timeline.captionStyle.boxBackground ? "caption-box-bg" : ""}
-                  style={
-                    timeline.captionStyle.boxBackground
-                      ? { background: timeline.captionStyle.boxColor }
-                      : undefined
-                  }
-                >
-                  {activeCaption.words.map((w, i) => {
-                    const isCurrent = i === activeCaption.activeIndex;
-                    return (
-                      <span
-                        key={w.id}
-                        className="caption-word"
-                        style={{
-                          color: isCurrent
-                            ? timeline.captionStyle.highlightColor
-                            : timeline.captionStyle.textColor,
-                          transform: isCurrent ? "scale(1.07)" : "scale(1)",
-                          textShadow: timeline.captionStyle.boxBackground
-                            ? "none"
-                            : `0 2px 6px rgba(0,0,0,0.95), 0 0 3px ${timeline.captionStyle.outlineColor}`,
-                        }}
-                      >
-                        {timeline.captionStyle.uppercase ? w.text.toUpperCase() : w.text}
-                      </span>
-                    );
-                  })}
-                </span>
-              </div>
+            {!playing && (
+              <span className="stage-play" aria-hidden>
+                <Play size={22} fill="currentColor" />
+              </span>
             )}
 
-            {overlays
-              .filter((ov) => currentTime >= ov.start && currentTime <= ov.end)
-              .map((ov) => {
-                const isSelected = selectedOverlay?.id === ov.id;
-                const isBadge = ov.type === "symbol" && ov.srcOrGlyph.length > 1;
-                return (
-                  <div
-                    key={ov.id}
-                    className={`live-overlay-item${isSelected ? " selected" : ""}`}
-                    style={{
-                      left: `${ov.x * 100}%`,
-                      top: `${ov.y * 100}%`,
-                      width: ov.type === "image" ? `${Math.round(ov.scale * 100)}%` : undefined,
-                    }}
-                  >
-                    {ov.type === "image" ? (
-                      <img
-                        src={ov.srcOrGlyph}
-                        alt={ov.label ?? "Overlay"}
-                        style={{ width: "100%", height: "auto", display: "block", borderRadius: 6 }}
-                      />
-                    ) : (
-                      <span
-                        className={isBadge ? "live-overlay-badge" : "live-overlay-glyph"}
-                        style={{ fontSize: `${Math.max(16, Math.round(28 * ov.scale))}px` }}
-                      >
-                        {ov.srcOrGlyph}
-                      </span>
-                    )}
-                  </div>
-                );
-              })}
+            <CaptionPreview
+              clock={clock}
+              words={timeline.words}
+              segments={timeline.segments}
+              style={timeline.captionStyle}
+            />
+
+            <OverlayLayer
+              clock={clock}
+              overlays={overlays}
+              selectedId={leftTab === "overlays" ? selectedOverlay?.id ?? null : null}
+              onSelect={selectOverlay}
+              onMove={moveOverlay}
+            />
 
             {showSafeZone && (
               <div className="safezone-overlay">
@@ -1711,16 +1719,36 @@ export function VideoEditor({ projectId }: { projectId: string }) {
           <div className="transport-bar">
             <button
               type="button"
-              className="btn btn-primary btn-icon"
-              style={{ borderRadius: "50%", width: 30, height: 30 }}
+              className="btn btn-ghost btn-icon"
+              onClick={() => seekTo(clock.get() - 5)}
+              aria-label="Back 5 seconds"
+              title="Back 5 seconds (Shift+Left)"
+            >
+              <SkipBack size={15} />
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary btn-icon transport-play"
               onClick={togglePlay}
               aria-label={playing ? "Pause" : "Play"}
+              title="Play or pause (Space)"
             >
-              {playing ? <Pause size={14} /> : <Play size={14} />}
+              {playing ? (
+                <Pause size={16} fill="currentColor" />
+              ) : (
+                <Play size={16} fill="currentColor" />
+              )}
             </button>
-            <div className="timecode">
-              {formatTime(currentTime)} / {formatTime(dur)}
-            </div>
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon"
+              onClick={() => seekTo(clock.get() + 5)}
+              aria-label="Forward 5 seconds"
+              title="Forward 5 seconds (Shift+Right)"
+            >
+              <SkipForward size={15} />
+            </button>
+            <Timecode clock={clock} duration={dur} />
             <button
               type="button"
               className="btn btn-ghost btn-icon"
@@ -1729,35 +1757,10 @@ export function VideoEditor({ projectId }: { projectId: string }) {
             >
               {muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
             </button>
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={splitAtPlayhead}
-              title="Split segment at playhead (S)"
-            >
-              <Scissors size={13} />
-              Split
-            </button>
           </div>
 
           {toast && (
-            <div
-              style={{
-                position: "absolute",
-                top: 18,
-                left: "50%",
-                transform: "translateX(-50%)",
-                background: "rgba(19, 21, 26, 0.94)",
-                border: "1px solid var(--amber)",
-                color: "var(--text)",
-                padding: "7px 14px",
-                borderRadius: 999,
-                fontSize: 12.5,
-                fontWeight: 600,
-                zIndex: 25,
-                boxShadow: "0 10px 30px rgba(0,0,0,0.45)",
-              }}
-            >
+            <div className="editor-toast" role="status">
               {toast}
             </div>
           )}
@@ -1765,7 +1768,9 @@ export function VideoEditor({ projectId }: { projectId: string }) {
 
         {/* Right AI Agent Command Bar */}
         <aside
-          className={`editor-pane editor-pane-right${mobileTab === "agent" ? " mobile-visible" : ""}`}
+          className={`editor-pane editor-pane-right${mobileTab === "agent" ? " mobile-visible" : ""}${
+            agentOpen ? " open" : ""
+          }`}
         >
           <div
             style={{
@@ -1780,7 +1785,7 @@ export function VideoEditor({ projectId }: { projectId: string }) {
               <Sparkles size={14} color="var(--amber)" />
               AI Edit Agent
             </span>
-            <span className="badge badge-neutral">Live</span>
+            {agentBusy && <span className="badge badge-amber">Working</span>}
           </div>
 
           <div className="agent-log" ref={agentLogRef}>
@@ -1838,113 +1843,27 @@ export function VideoEditor({ projectId }: { projectId: string }) {
               disabled={agentBusy || !agentPrompt.trim()}
               aria-label="Send command"
             >
-              {agentBusy ? <Loader2 size={14} /> : <Send size={14} />}
+              {agentBusy ? <Loader2 size={14} className="spin" /> : <Send size={14} />}
             </button>
           </form>
         </aside>
       </div>
 
       {/* Bottom Interactive Timeline Dock */}
-      <div
-        className={`timeline-dock${mobileTab === "preview" ? " mobile-visible" : ""}`}
-      >
-        <div className="timeline-toolbar">
-          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-            <span style={{ fontWeight: 600, color: "var(--text)" }}>Timeline</span>
-            <span>
-              Click a segment to cut/restore · <kbd style={{ fontFamily: "var(--font-mono)" }}>S</kbd> split ·{" "}
-              <kbd style={{ fontFamily: "var(--font-mono)" }}>Space</kbd> play
-            </span>
-          </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <span>Zoom</span>
-            <input
-              type="range"
-              min={1}
-              max={3}
-              step={0.25}
-              value={zoom}
-              style={{ width: 90 }}
-              onChange={(e) => setZoom(Number(e.target.value))}
-            />
-          </div>
-        </div>
-
-        <div className="timeline-scroll" ref={timelineWrapRef}>
-          <div
-            className="timeline-canvas"
-            style={{ width: `${Math.round(zoom * 100)}%` }}
-            onClick={(e) => {
-              if ((e.target as HTMLElement).closest(".seg-block")) return;
-              const rect = e.currentTarget.getBoundingClientRect();
-              const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-              seekTo(ratio * dur);
-            }}
-          >
-            <div className="timeline-ruler">
-              {ticks.map((t) => (
-                <div
-                  key={t}
-                  className="ruler-tick"
-                  style={{ left: `${(t / dur) * 100}%` }}
-                >
-                  {formatTime(t)}
-                </div>
-              ))}
-            </div>
-
-            <div className="timeline-track">
-              {timeline.segments.map((seg) => {
-                const leftPct = (seg.sourceStart / dur) * 100;
-                const widthPct = Math.max(0.6, ((seg.sourceEnd - seg.sourceStart) / dur) * 100);
-                return (
-                  <button
-                    key={seg.id}
-                    type="button"
-                    className={`seg-block ${seg.enabled ? "enabled" : "cut"}`}
-                    style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                    title={`${seg.enabled ? "Kept" : "Cut"} (${seg.reason}): ${formatTime(seg.sourceStart)}–${formatTime(seg.sourceEnd)} — Click to toggle`}
-                    onClick={() => toggleSegment(seg.id)}
-                  >
-                    {widthPct >= 4.5
-                      ? seg.enabled
-                        ? formatTime(seg.sourceEnd - seg.sourceStart)
-                        : seg.label ?? seg.reason
-                      : ""}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="waveform-track">
-              {(timeline.waveformPeaks.length > 0
-                ? timeline.waveformPeaks
-                : Array(120).fill(0.2)
-              ).map((peak, idx, arr) => {
-                const tAtBar = (idx / arr.length) * dur;
-                const isCut = timeline.segments.some(
-                  (s) => !s.enabled && tAtBar >= s.sourceStart && tAtBar < s.sourceEnd
-                );
-                const isPast = tAtBar <= currentTime;
-                return (
-                  <span
-                    key={idx}
-                    className={`wave-bar${isCut ? " cut" : isPast ? " active" : ""}`}
-                    style={{ height: `${Math.max(12, Math.round(peak * 92))}%` }}
-                  />
-                );
-              })}
-            </div>
-
-            <div
-              className="playhead-line"
-              style={{ left: `${Math.min(100, (currentTime / dur) * 100)}%` }}
-            >
-              <span className="playhead-cap" />
-            </div>
-          </div>
-        </div>
-      </div>
+      <TimelineDock
+        clock={clock}
+        duration={dur}
+        segments={timeline.segments}
+        peaks={timeline.waveformPeaks}
+        filmstripUrl={`/api/projects/${project.id}/filmstrip`}
+        selectedId={selectedSegId}
+        visibleOnMobile={mobileTab === "preview"}
+        onSelect={setSelectedSegId}
+        onSeek={seekTo}
+        onToggle={toggleSegment}
+        onTrim={handleTrim}
+        onSplit={splitAtPlayhead}
+      />
 
       {/* Mobile Bottom Tab Bar */}
       <nav className="mobile-editor-tabs" aria-label="Mobile editor panels">
@@ -2151,12 +2070,14 @@ export function VideoEditor({ projectId }: { projectId: string }) {
               )}
             </div>
             <div className="modal-foot">
-              <a href={`/api/projects/${project.id}/srt`} className="btn btn-ghost btn-sm">
+              <a href={`/api/projects/${project.id}/srt`}
+                onClick={(e) => void downloadAfterSave(e)} className="btn btn-ghost btn-sm">
                 <Subtitles size={13} />
                 SRT
               </a>
               <a
                 href={`/api/projects/${project.id}/otio`}
+                onClick={(e) => void downloadAfterSave(e)}
                 id="btn-export-otio"
                 className="btn btn-ghost btn-sm"
                 title="Download OpenTimelineIO (.otio) timeline for DaVinci Resolve / Premiere"
@@ -2173,7 +2094,7 @@ export function VideoEditor({ projectId }: { projectId: string }) {
               >
                 {exporting ? (
                   <>
-                    <Loader2 size={14} />
+                    <Loader2 size={14} className="spin" />
                     Rendering {exportRes.toUpperCase()}…
                   </>
                 ) : (
